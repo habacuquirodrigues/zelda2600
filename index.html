@@ -266,7 +266,7 @@ window.addEventListener("resize", resizeCanvas);
 resizeCanvas();
 
 var state = "play";            /* play | scroll */
-var player, enemies, drops, shots, found, heartsFound, scrollAnim, visited, frame = 0;
+var player, enemies, drops, shots, found, heartsFound, heartsRevealed, scrollAnim, visited, frame = 0;
 var hasSword, pieceFlash, edgeLock, winAt = 0, introAt = 0;
 
 function resetGame() {
@@ -278,6 +278,7 @@ function resetGame() {
   };
   found = DUNGEONS.map(function () { return false; });
   heartsFound = HEARTS.map(function () { return false; });
+  heartsRevealed = HEARTS.map(function () { return false; });
   visited = {};
   markVisited(START.col, START.row);
   drops = []; shots = [];
@@ -559,6 +560,15 @@ function attack() {
   sfx("swing");
   var v = DIRV[player.dir];
   var hx = player.x + 8 + v[0] * 15, hy = player.y + 8 + v[1] * 15;
+  HEARTS.forEach(function (hh, i) {
+    if (!heartsFound[i] && !heartsRevealed[i] &&
+        player.col === hh.col && player.row === hh.row &&
+        Math.abs(hh.dx * TILE_W + 10 - hx) < 20 &&
+        Math.abs(hh.dy * TILE_H + 7 - hy) < 18) {
+      heartsRevealed[i] = true;
+      sfx("piece");
+    }
+  });
   enemies.forEach(function (en) {
     if (en.hp <= 0) return;
     if (Math.abs(en.x + 8 - hx) < 17 && Math.abs(en.y + 8 - hy) < 17) hurtEnemy(en, v);
@@ -711,14 +721,13 @@ function update() {
   /* Heart Container escondido: encostou, pegou, +1 coração */
   for (var hi = 0; hi < HEARTS.length; hi++) {
     var hh = HEARTS[hi];
-    if (!heartsFound[hi] && player.col === hh.col && player.row === hh.row &&
+    if (!heartsFound[hi] && heartsRevealed[hi] && player.col === hh.col && player.row === hh.row &&
         Math.abs(player.x + 8 - (hh.dx * TILE_W + 10)) < 18 &&
         Math.abs(player.y + 8 - (hh.dy * TILE_H + 7)) < 16) {
       heartsFound[hi] = true;
       player.maxHp += 2;
       player.hp = player.maxHp;
       sfx("piece");
-      pieceFlash = { x: hh.dx * TILE_W - 1, y: hh.dy * TILE_H - 24, until: frame + 90 };
     }
   }
   /* caverna da espada */
@@ -741,6 +750,15 @@ function update() {
 
   /* inimigos */
   enemies = enemies.filter(function (en) { return en.hp > 0; });
+  HEARTS.forEach(function (hh, i) {
+    if (!heartsFound[i] && !heartsRevealed[i] &&
+        player.col === hh.col && player.row === hh.row &&
+        Math.abs(hh.dx * TILE_W + 10 - hx) < 20 &&
+        Math.abs(hh.dy * TILE_H + 7 - hy) < 18) {
+      heartsRevealed[i] = true;
+      sfx("piece");
+    }
+  });
   enemies.forEach(function (en) {
     var def = ENEMY_TYPES[en.type];
     if (en.flash > 0) en.flash--;
@@ -1338,7 +1356,7 @@ function draw() {
   } else {
     drawScreen(player.col, player.row, VIEW_OX, VIEW_OY);
     HEARTS.forEach(function (hh, i) {
-      if (!heartsFound[i] && player.col === hh.col && player.row === hh.row &&
+      if (!heartsFound[i] && heartsRevealed[i] && player.col === hh.col && player.row === hh.row &&
           Math.floor(frame / 10) % 4 !== 3)
         drawHeart(VIEW_OX + hh.dx * TILE_W + 6, VIEW_OY + hh.dy * TILE_H + 4, 2);
     });
@@ -1346,7 +1364,16 @@ function draw() {
       if (d.t > 480 && Math.floor(frame / 6) % 2 === 0) return;
       drawHeart(VIEW_OX + d.x, VIEW_OY + d.y, 2);
     });
-    enemies.forEach(function (en) { drawEnemy(en, VIEW_OX, VIEW_OY); });
+    HEARTS.forEach(function (hh, i) {
+    if (!heartsFound[i] && !heartsRevealed[i] &&
+        player.col === hh.col && player.row === hh.row &&
+        Math.abs(hh.dx * TILE_W + 10 - hx) < 20 &&
+        Math.abs(hh.dy * TILE_H + 7 - hy) < 18) {
+      heartsRevealed[i] = true;
+      sfx("piece");
+    }
+  });
+  enemies.forEach(function (en) { drawEnemy(en, VIEW_OX, VIEW_OY); });
     shots.forEach(function (s) { px(VIEW_OX + s.x, VIEW_OY + s.y, 4, 4, s.friendly ? "#000" : "#982222"); });
     drawHero(VIEW_OX + player.x, VIEW_OY + player.y);
     if (pieceFlash && frame < pieceFlash.until && Math.floor(frame / 8) % 2 === 0)
