@@ -410,8 +410,7 @@ var DIR_KEYS = {
 };
 document.addEventListener("keydown", function (e) {
   if (state === "intro") { state = "play"; return; }
-  if (state === "win" && frame - winAt < 60 * 22) { winAt = frame - 60 * 22; return; }
-  if (state === "win" && frame - winAt > 60 * 22 + 90) { resetGame(); return; }
+  if (state === "win" && frame - winAt > 90) { resetGame(); return; }
   if (DIR_KEYS[e.code] || e.code === "Space") e.preventDefault();
   if (DIR_KEYS[e.code] && !e.repeat) pressDir(DIR_KEYS[e.code]);
   if ((e.code === "KeyX" || e.code === "KeyJ" || e.code === "Space" || e.code === "KeyK") && !e.repeat) attack();
@@ -1281,11 +1280,7 @@ var END_TEXT = [
   "FIM"
 ];
 function drawCrawl(lines, startFrame) {
-  px(0, 0, canvas.width, canvas.height, "#000");
-  /* estrelas */
-  var rnd = seeded(42);
-  for (var i = 0; i < 90; i++)
-    px(rnd() * canvas.width, rnd() * canvas.height, 1, 1, "#888");
+  px(0, 0, canvas.width, canvas.height, "#6E9940");
   var t = (frame - startFrame) / 60;
   var cx = canvas.width / 2;
   ctx.textAlign = "center";
@@ -1294,16 +1289,16 @@ function drawCrawl(lines, startFrame) {
     if (y < -30 || y > canvas.height + 40) continue;
     var scale = Math.max(.35, Math.min(1, y / canvas.height));
     ctx.font = "bold " + Math.round(15 * scale) + "px monospace";
-    ctx.fillStyle = "#e8c832";
+    ctx.fillStyle = "#fff";
     ctx.fillText(lines[j], cx, y);
   }
   ctx.font = "8px monospace";
-  ctx.fillStyle = "#666";
+  ctx.fillStyle = "#d8e8c8";
   ctx.fillText("APERTE UMA TECLA PARA PULAR", cx, canvas.height - 8);
   return t * 34 > canvas.height + 60 + lines.length * 26;
 }
 function drawWin() {
-  px(0, 0, canvas.width, canvas.height, "#000");
+  px(0, 0, canvas.width, canvas.height, "#6E9940");
   var cx = canvas.width / 2, cy = canvas.height / 2;
   /* Triforce montada: três triângulos dourados */
   drawTriangle(cx - 22, cy - 58, 44, "#c89818");
@@ -1325,10 +1320,7 @@ function draw() {
     if (drawCrawl(INTRO_TEXT, introAt)) state = "play";
     return;
   }
-  if (state === "win") {
-    if (frame - winAt < 60 * 22) { drawCrawl(END_TEXT, winAt); return; }
-    drawWin(); return;
-  }
+  if (state === "win") { drawWin(); return; }
   /* sem clip nem pintura da tela toda: a sala em cache cobre a área
      de jogo, o rodapé cobre a faixa dele e as margens bege abaixo
      tapam o que vazar na troca de tela em janela alta ou larga */
