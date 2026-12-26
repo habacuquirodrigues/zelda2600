@@ -1,4 +1,4 @@
-# Mapa do Zelda
+# Zelda2600
 
 Jogo de aventura no navegador, no mapa do Zelda 1: 128 telas, andar pelo mapa, derrotar inimigos, achar as 8 dungeons e pegar os pedaços da Triforce.
 
