@@ -1,0 +1,1402 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="color-scheme" content="light" />
+<link rel="icon" href="data:," />
+<title>Mapa do Zelda</title>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; padding: 0; height: 100%; }
+  body {
+    background: #dabd57;
+    min-height: 100dvh;
+    display: flex; align-items: center; justify-content: center;
+    overflow: hidden;
+    user-select: none; -webkit-user-select: none;
+    touch-action: none;
+  }
+  canvas#game {
+    display: block;
+    /* Preenche a tela inteira; o canvas interno acompanha a proporção
+       da janela (ver resizeCanvas), então nada estica nem deforma. */
+    width: 100vw;
+    height: 100dvh;
+    image-rendering: pixelated;
+    background: #dabd57;
+  }
+  /* Controles de toque: overlay discreto, só em tela de toque */
+  .touch { display: none; }
+  @media (pointer: coarse) {
+    .touch { display: block; }
+  }
+  .dpad {
+    position: fixed; left: 14px;
+    bottom: calc(14px + max(env(safe-area-inset-bottom, 0px), var(--bottom-padding, 0px)));
+    display: grid; grid-template-columns: repeat(3, 42px); grid-template-rows: repeat(3, 42px); gap: 3px;
+  }
+  /* transparência na cor, não em opacity: opacity cria camada extra
+     de composição por cima do canvas a cada frame no celular */
+  .dpad button, .attack-btn {
+    font: inherit; color: rgba(255,255,255,.16); background: rgba(42,74,20,.16);
+    border: 0; cursor: pointer; touch-action: none; padding: 0;
+  }
+  .dpad button { font-size: 20px; }
+  .dpad button.pressed, .attack-btn.pressed { background: rgba(0,0,0,.16); }
+  .dpad .up { grid-area: 1 / 2; } .dpad .left { grid-area: 2 / 1; }
+  .dpad .right { grid-area: 2 / 3; } .dpad .down { grid-area: 3 / 2; }
+  .attack-btn {
+    position: fixed; right: 18px;
+    bottom: calc(34px + max(env(safe-area-inset-bottom, 0px), var(--bottom-padding, 0px)));
+    width: 62px; height: 62px; border-radius: 50%;
+    font-size: 22px; background: rgba(152,34,34,.18); color: rgba(255,255,255,.18);
+  }
+  .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+</style>
+</head>
+<body>
+<p class="sr-only">Setas ou WASD andam. X, J ou Espaço ataca. Pegue a espada na caverna, ache as 8 entradas de dungeon e os 5 corações escondidos.</p>
+<canvas id="game" width="320" height="192" aria-label="Jogo: explore o mapa, derrote inimigos e ache as 8 dungeons"></canvas>
+
+<div class="touch" aria-label="Controles do jogo">
+  <div class="dpad">
+    <button type="button" class="up" data-dir="up" aria-label="Andar para cima">▲</button>
+    <button type="button" class="left" data-dir="left" aria-label="Andar para a esquerda">◀</button>
+    <button type="button" class="right" data-dir="right" aria-label="Andar para a direita">▶</button>
+    <button type="button" class="down" data-dir="down" aria-label="Andar para baixo">▼</button>
+  </div>
+  <button type="button" class="attack-btn" id="btn-attack" aria-label="Atacar com a espada">⚔</button>
+</div>
+
+<script>
+"use strict";
+/* ================= Hyrule do Zelda 1: 16 x 8 telas =================
+   Dados reais do overworld (tile map + blocking map do NES),
+   convertidos tile a tile para o padrão visual do vídeo do Atari.
+   Cada tela tem 16x11 tiles; o mapa inteiro é 256x88.
+   . chão bege · s areia · = escada · p ponte/dock · B arbusto livre
+   w água rasa livre · T árvore (bloco verde) · R pedra/montanha
+   W água azul · b arbusto · G estátua/lápide cinza
+   E entrada de caverna/dungeon · # fachada da entrada            */
+var MAP_ROWS = [
+  "RRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRWWWWWWWWWWWWWWWWWRRRRRRRRRRRRRRW",
+  "RRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRERRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRERRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRERRRRRRRRRRRRRRRRRRRRRRRWWWWWWWWWWWWWWWWWRRRRRRRRRRRRRRW",
+  "RRRRRRRRRRRRRRRRRRRRRRRRR.....RRRRRRRRRRRRRRRRRRR..RRRRRRRRRRRRRRRRRRRRRRRR....RRRR...........RRRRRRRRR..RRRRRRRRRRRRRRRRRRRRRRRRRRRRRR..RRRRRRRRRRR.........RRRRR............RRRRR...........RRRRRRRRRR....RRR...RRRR....RRRRRRWWWWWWWWWWWWWWWWWR............RW",
+  "RRRRRRRRRRRRRRRRRR.RRRRRR.....RRRRRRRRRRRR..RRRRR...RRRRRRRRRRRRRRRRRRRRRR..........RR....RR...RRRRR......RRRRRRRRRRRRRRRRRRRRRRRRRR......RRRRRRR.....R.......RRR..WWWWWWWWW...RRR....###......RRRRRRRR.....RR.....RR......RRRRRRRRRRRRRRRWWWWWWWR..##.###.##.RW",
+  "RRRRRRRRRRRRRRRRR..RRRRRR......RRRRRRRRRRR...RRRR....RRRRRRRRRRRRRRRRRRRR..........RRRR..RRRR..RRRR.......RRRRRRRRRRRRR..RRRRRRRRRR.......RRRRRRR....R.........RR..WWWWWWWWW...RR..G.G#E#G.G...RRRRRRRR.....................RRRRRRRRRERRRRWWWWWWWR..##.#E#.##.RW",
+  "RRRRRRR....................................................RRRRRRR....RR...........RRRR..RRRR.......................................................R.R.R.R.R..RR..WWWWWWWWW...RR..............RRRRRR.........................RRRRRRR.RRRRWWWWWWWR............RW",
+  "RRRRRRR=RRRRRRRRR..............RRRR=RRRRRR...........RRRRR=RRRRRR..................RRRR..RRRR..RRRR.......RRRRRRRRRR=RR..RRRRRRRRRR.......RRRRRRR....R.........RR..WWWWWWWWW...RR..G.G...G.G...RRRRRR=R........................RRRRRR.RRRRWWWWWWWR............RW",
+  "RRRRRRR=RRRRRRRRRR............RRRRR=RRRRRR..........RRRRRR=RRRRRR..............................RRRRR......RRRRRRRRRR=RRRRRRRRRRRRRRR......RRRRRRR.....R.......RRR....pWp.......RRR.............RRRRRR=R.....RR.....RR..........RRRRRR.RRRRWWWWWWWR............RW",
+  "RRRRRRR=RRRRRRRRRR............RRRRR=RRRRRRR........RRRRRRR=RRRRRRR....RR.......RRRR...........RRRRRRRRR..RRRRRRRRRRR=RRRRRRRRRRRRRRRRRR..RRRRRRRRRRR.........RRRRR....W.......RRRRR...........RRRRRRR=RR....RRR...RRRR........RRRRRRR=RRRRWWWWWWWR............RW",
+  "RRRRRRR=RRRRRRRRRRRRRRR=RRRRRRRRRRR=RRRRRRRRRRRRRRRRRRRRRR=RRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRR=RRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRWRRRRRR=RRRRRRRRR=RRRRRRRRRRRRR=RRRRRRRRRRRRRRRRRRRRRRR=RRRRRRR=RRRRWWWWWWWRRRRRRR=RRRRRRW",
+  "RRRRRRR=RRRRRRRRRRRRRRR=RRRRRRRRRRR=RRRRRRRRRRRRRRRRRRRRRR=RRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRR=RRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRWRRRRRR=RRRRRRRRR=RRRRRRRRRRRRR=RRRRRRRRRRRRRRRRRRRRRRR=RRRRRRR=RRRRWWWWWWWRRRRRRR=RRRRRRW",
+  "RRRRRRR=RRRRRRRRRRRRRRR=RRRRRRRRRRR=RRRRRRRRRRRRRRRRRRRRRR=RRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRR=RRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRWRRRRRR=RRRRRRRRR=RRRRRRRRRRRRR=RRRRRRRRRRRRRRRRRRRRRRR=RRRRRRR=RRRRRRRRRRRRRRRRRRRRRRRRRW",
+  "RRRRRRR=RRRRRRRRRRRRRRR=RRRRRRRRRRR=RRRRRRRRRRRRRRRRRRRRRR=RRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRR=RRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRWRRRRRR=RRRRRRRRR=RRRRRRRRRRRRR=RRRRRRRRRRRRRRRRRRRRRRR=RRRRRRR=RRRRRRRRRRRRRRRRRRRRRRRRRW",
+  "RRR...........................RRRRR=RRRR...........RRRRRRR=RRRR...............RRRRRRRRRR..RR..RRRR..RR..RRRRRRR...RR=RRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRWRRRRRR=RRRRR..........RRRRR..................RRRRRRRRR=RRRRRRR=RRRR....................RW",
+  "RR..R......##..##..##.......R..RRRR=RRR..##.##.##...RRRRRR=RRR.................RRRRRRRRR................RRRRRR.....R=RRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRWRRRRRR=RRRR...R........RRR....................RRRRRRRR=RRRRRRR=RRR.........##.###..##..RW",
+  "R.....R....##..##..##.....R....RRRR=RR...##.##.##....RRRRR=RR......G..G..G...G.RRRRRRRRR................RRRRR......R=RWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW#RRRRRR=RRRR.R....R.R...RRR......G.G.G.G.......RRRRR.............RR.........##.#E#..##..RW",
+  "R...R...R...............R...R..RRR...............................................RR..RR...............................W..............................................................R......R......................R.RR.......................................RW",
+  "R.....R.....##....##......R....RR.........##.##....................G..G..G...G.............................RR.........W........................................................RRR.R....R.R...RRR......G.G.G.G.......R...WWWWWWWWWWWWWWRR...........##..##.##.RW",
+  "RR..R.......##....##........R..RR.........##.##............................................................RRR........W.................RRRRRRRRRRRRRRRRRRRRRRRRRRRRRRR........RRR...R........RRR....................R...WWWWWWWWWWWWWWRR...........##..##.##.RW",
+  "RRR...........................RRRR...............................................RR..RR...RR..RRRR..RR.....RRRR.......W.................RRRRRRRRRRRRRRRRRRRRRRRRRRRRRRR........RRRR..........RRRRR..................RRR..WWWWWWWWWWWWWWRR.....................RW",
+  "RRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRR=RRRRRRRR=RRRRRRRRR=RRRRRRRRRRRRRRRRRRRRRRRRW....RRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRR=RRRRRRRRRRR=RRRRRRRRRRRRRR=RRRR..WWWWWWWWWWWWWWRRRRRRRRRRRRRRRRRRRRRRRRW",
+  "RRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRR=RRRRRRRR=RRRRRRRRR=RRRRRRRRRRRRRRRRRRRRRRRRW....RRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRR=RRRRRRRRRRR=RRRRRRRRRRRRRR=RRRR..WWWWWWWWWWWWWWRRRRRRRRRRRRRRRRRRRRRRRRW",
+  "RRRRRRRRRRRRRRRRRRRRRRRRRRRRRRTTRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRR=RRRRRRRR=RRRRRRRRR=RRRRRRRRRRRRRRRRRRRRRRRRW....RRRRRTTTTTTTTTTTTTTTTRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRR=RRRRRRRRRRRRRR=RRRR..WWWWWWWWWWWWWWWWWWWWWWWRRRRRRRRRRRRRRRR",
+  "RRRRRRRRRRRRRRRRRRRRRRRRRRRRRRTTRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRR=RRRRRRRR=RRRRRRERR=RRRRRRRRRRRRRRRRRRRRRRRRW....RRRRRTTTTTTTTTTTTTTTTRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRR=RRRRRRRRRRRRRR=RRRR..WWWWWWWWWWWWWWWWWWWWWWWRRRRRRRRRRRRRRRR",
+  "RR#...........................TTRR............RRRR.....RRRR........RR.........................RRRR...RRRR.RRRRRRRRRRRRW....RRR................T.ssssssssssssssssssssssssssssssssssssssssssssssss............RRRRRR=R.....WWWWWWWWWWWWWWWWWWWWWWWR............RRR",
+  "RR.R..R..R..R......R..R..R..R.TTRR....####....RRR.......RR.....................................RR.....RR..RRRRRRRRRRRRW....RRR.............T....ssssssssssssssssssssssssssssssssssssssssssssssss......RRRR..RRRRRR=R.....WWWWWWWWWWWWWWWWWWWWWWWR.##.###.##..RRR",
+  "RR............................TTRR.GGG#EE#GGG.RRR...R...RR........G..G..G..G..G...G..G..G..G...RR.....................W......................T..ssssssssssssssssssssssssssssssssssssssssssssssss.....RRRRRR.RRRRRR=R.....WWWWWWWWWWWWWWWWWWWWWWWR.##.#E#.##..RRR",
+  "RR.R..R..R..R......R..R..R..R.TTRR............RRR..R.R..RR.....................................RR.....................Wp...................T....ssssssssssssssssssssssssssssssssssssssssssssssss.....RRRRRR.............................pWWWWWWWR............RRR",
+  "RR............................TTRR.GGG....GGG.RRR...R...RR........G..G..G..G..G...G..G..G..G...RR........WWWWWWWWWWWWWWWWWWWWWWWWWWWWWW......T..ssssssssssssssssssssssssssssssssssssssssssssssss.....RRRRRR..............................WWWWWWWR............RRR",
+  "RR.R..R..R..R......R..R..R..R.TTRR............RRR.......RR.....................................RR.....RR.WWWWWWWWWWWWWWWWWWWWWWWWWWWWWW....T....ssssssssssssssssssssssssssssssssssssssssssssssss.........................................WWWWWWWR............RRR",
+  "RR............................TTRR............RRRR.....RRRR........RR.........................RRRR...RRRRWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW.......T.ssssssssssssssssssssssssssssssssssssssssssssssss.........................................WWWWWWWR............RRR",
+  "RR............RRRR............TTRRRRRRR=RRRRRRRRRRRRRR=RRRRRR=RRRRRRRRRRRRRRRRRRRRRR=RRRRRRRRRRRRR..RRRRRWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW..TTTTTTTRRRRRRRRRRRRRRRRRRsssssssssssssRRsssssssssssssRRRRRRRRRRRRRRRRRRRRRRRRR..RRRRRRRRR.......WWWWWWWRRRRRR.RRRRRRRRR",
+  "RR............RRRR............TTRRRRRRR=RRRRRRRRRRRRRR=RRRRRR=RRRRRRRRRRRRRRRRRRRRRR=RRRRRRRRRRRRR..RRRRRWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW..TTTTTTTRRRRRRRRRRRRRRRRRRsssssssssssssRRsssssssssssssRRRRRRRRRRRRRRRRRRRRRRRRR..RRRRRRRRR.......WWWWWWWRRRRRR.RRRRRRRRR",
+  "RR............RRRR............TTRRRRRRR=RRRRRRRRRRRRRR=RRRRRR=RRRRRRRRRRRRRRRRRRRRRR=RRRRRRRRRRRRR..RRRRRWWWWWWWWRRRRRRRRRRRRRRWWWWWWWW..TTTTTTTRRRRRRRRRRRRRRRRRRsssssssssssssRRsssssssssssssRRTTTTTTTTTTTTTTTTTTTTTTT..TTTTTTTRR.......WWWWWWWWWWWWWWWWWWWWWWW",
+  "RR............#RR#............TTRRRRRRR=RRRRRRRRRRRRRR=RRRRRR=RRRRRRRRRRRRRRRRRRRRRR=RRRRRRRRRRRRR..RRRRRWWWWWWWWRRRRRRRRRRRRRRWWWWWWWW..TTTTTTTRRRRRRRRRRRRRRRRRRsssssssssssssRRsssssssssssssRRTTTTTTTTTTTTTTTTTTTTTTT..TTTTTTTRR.......WWWWWWWWWWWWWWWWWWWWWWW",
+  "RR............................TTRRRRRRR=R..RRRRRRR............RRRR............RRRRRR=RRRRRRRRRRRRR..RRRRRWWWWWWWWR............RWWWWWWWW...T....TRR............RRRRssssssssssssssssssssssssssssRRTTT...........TTT..............TRR.......WWWWWWWWWWWWWWWWWWWWWWW",
+  "RR.R..R..R..R......R..R..R..R.TTRR..RRR=R...RRRRRR............RRR.............RRRRRR=RRRRRRRRRRRRR..RRRRRWWWWWWWWR.##.###.##..RWWWWWWWW........TR....WWWWWW....RRRssssssssssssssssssssssssssssRRTT....###......TT.T.T......T...TRR.......WWWWWWWWWWWWWWWWWWWWWWW",
+  "RR...................................RR=R....RRRRR.G.G.G.G.G..RRR.G.G.G........RRRRR.....................WWWWWWWWR.##.#E#.##..RWWWWWWWW.....T..TR..T.WWWWWW.T..RRRssssssssssssssssssssssssssssRRT..G.G#E#G.G...TT.....G..G...T.TRR.......WWWWWWWWWWWWWpWWWWWWWWW",
+  "RR.R..R..R..R......R..R..R..R.................................RRR..............RRRRR.....................WWWWWWWWR.............pppppppp........TR....WWWWWW....RRRssssssssssssssssssssssssssssRRT..............TT.T.T......T...TRR......................pWWWWWWW",
+  "RR...........................................RRRRR.G.G.G.G.G..RRR.G.G.G..WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWR..##...##...RWWWWWWWW.....T..TR..T.WWWWWW.T..RRRssssssssssssssssssssssssssssRRT..G.G...G.G...TT............T.TRR.......................WWWWWWW",
+  "RR.R..R..R..R......R..R..R..R.TTRR...........RRRRR............RRR........WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWR..##...##...RWWWWWWWW........TR..............RRRssssssssssssssssssssssssssssRRTb.............TT.T.T......T...TRR.......................WWWWWWW",
+  "RR............................TTRRR..........RRRRR............RRRR.......WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWR............RWWWWWWWW...T....TRR............RRRRssssssssssssssssssssssssssssRRTTb...........bTT..............TRRR......................WWWWWWW",
+  "RR............#RR#............TTRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRR.WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWRRRRRRRRRRRRRRWWWWWWWW..TTTTTTTRRRRRRR..RRRRRRRRRRRRRRssRRRRRRRRRRRRRRRRRRRssRRTTTbbbbBbbbbbbTTT.T.T.T..T.T.T.TRRRRRRRRRRRRRRRRRRRRR....WWWWWWW",
+  "RR............RRRR............TTRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRR.WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWRRRRRRRRRRRRRRWWWWWWWW..TTTTTTTRRRRRRR..RRRRRRRRRRRRRRssRRRRRRRRRRRRRRRRRRRssRRTTTTTTTBTTTTTTTTT.T.T.T..T.T.T.TRRRRRRRRRRRRRRRRRRRRR....WWWWWWW",
+  "RR............RRRR............TTRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRR.WWWWWWWWRRRRRRRRRRRRRRWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW..TTTTTTTTTTTTTT..TTTTTTTTTTTTTT..TTTTTTTTTTTTTTTTTTT..TTTTTTTTTBTTTTTTTTT.T.T.T..T.T.T.TTTTTTTTTTTTTTTTTRRRRR....WWWWWWW",
+  "RR............RRRR............TTRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRERRR.WWWWWWWWRRRRRRRRRRRRRRWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW..TTTTTTTTTTTTTT..TTTTTTTTTTTTTT..TTETTTTTTTTTTTTTTTT..TTTTTTTTTBTTTTTTTTT.T.T.T..T.T.T.TTTTTTTTTTTTTTTTTRRRRR....WWWWWWW",
+  "RR............................TTRR............RRRR............RRRR.......WWWWWWWWR............RWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW......TTTTT...TT..TTTTTTTTTT..........TTTT.........TT..TTTT....TBTTT..TTTT..............TTT............TTRRRR.....WWWWWWW",
+  "RR.R..R..R..R......R..R..R..R.TTR....WWWWWW....RR....WWWWWW....RR........WWWWWWWWR..##.###.##.RWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW......TTTTT...TT..TTTTTTTTT............TTT.....T...TT..TTTT....TBTTT..TTTT.....T....T...TT..............TRRRR.....WWWWWWW",
+  "RR............................TTR..T.WWWWWW.T..RR..T.WWWWWW.T..RR..T.T...WWWWWWWWR..##.#E#.##.RWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW......TTTTT...................T....T.............T.TT..TTT.....TBTTT..TTT..T.T....T...T.......G....G....TRRRR.....WWWWWWW",
+  "RR.R..R..R..R......R..R..R..R.TTR....WWWWWW....RR....WWWWWW....RR........WWWWWWWWR............RWWWWWWWWp.....................................TTTTT.T..............................T...T...TT..TTT.....................T....T...................TRRR......WpWpWWW",
+  "RR............................TTR..T.WWWWWW.T..RR..T.WWWWWW.T..RR..T.T...WWWWWWWWR............RWWWWWWWW......................................TTTTT...................T....T.............T.TT..TTT............bbb..T.T....T...T.................TRR.......WWWWWWW",
+  "RR.R..R..R..R......R..R..R..R.TTR..............RR..............RR........WWWWWWWWR............RWWWWWWWW..TTTTTTTTTTTTTTTTTTTTTTTTTT..........TTTTT...TT..TTTTTTTbb............bbT.....T...TT..TTTb...........TTTT.....T....T...TT..............TRR.......WWWWWWW",
+  "RR#...........................TTRR............RRRR............RRRR.......WWWWWWWWR............RWWWWWWWW..TTTTTTTTTTTTTTTTTTTTTTTTTT..........TTTTT...TT..TTTTTTTTTb..........bTTT.........TT..TTTT...........TTTT..............TTT............TTRRR......WWWWWWW",
+  "RRRRRRRRRRRRRR.RRRRRRRRRRRRRRRTTRRRRRRR..RRRRRRRRRRRRRR..RRRRRRRRRRRRRR..WWWWWWWWRRRRRRR=RRRRRRWWWWWWWW..TTTTTTTTTTTTTTTTTTTTTTTTTTTTTT..TTTTTTTTTTTTTT..TTTTTTTTTTbbbbbbbbbbTTTT.T...T.T.TT..TTTTbbbbbbbbbbbTTTTTT.TTTTTTTT.TTTTTTTTTTTTTTTTTTTRRRRR....WWWWWWW",
+  "RRRRRRRRRRRRRR.RRRRRRRRRRRRRRRTTRRRRRRR..RRRRRRRRRRRRRR..RRRRRRRRRRRRRR..WWWWWWWWRRRRRRR=RRRRRRWWWWWWWW..TTTTTTTTTTTTTTTTTTTTTTTTTTTTTT..TTTTTTTTTTTTTT..TTTTTTTTTTTTTTTTTTTTTTTT.T...T.T.TT..TTTTTTTTTTTTTTTTTTTTT.TTTTTTTT.TTTTTTTTTTTTTTTTTTTRRRRR....WWWWWWW",
+  "RRRRRRRRRRRRRR.RTTTTTTTTTTTTTTTTTTTTTTT..TTTTTTTTTTTTTT..TTTTTTTTTTTTTT..WWWWWWWWWWWWWWWWWWWWWWWWWWWWWW..TTTTTTTTTTTTTTTTTTTTTTTTTTTTTT..TTTTTTTTTTTTTT..TTTTTTTTTTTTTTTTTTTTTTTT.T...T.T.TT..TTTTTTTTTTTTTTTTTTTTT.TTTTTTTT.TTTTTTTTTTTTTTTTTTTRRRRR....WWWWWWW",
+  "RRRRRRRRRRRRRR.RTTTTTTTTTTTTTTTTTTTTTTT..TTTTTTTTTTTTTT..TTTTTTTTTTTTTT..WWWWWWWWWWWWWWWWWWWWWWWWWWWWWW..TTTTTTTTTTTTTTTTTTTTTTTTTTTTTT..TTTTTTTTTTTTTT..TTTTTTTTTTTTTTTTTTTTTTTT.T...T.T.TT..TTTTTTTTTTTTTTTTTTTTT.TTTTTTTT.TTTTTTTTTTETTTTTTTTRRRRR....WWWWWWW",
+  "RRRRRRRRRRRRRR.RTT..........TTTTTT............................TTTT.......WWWWWWWWWWWWWWWWWWWWWWWWWWWWWW........................................TTTTTTTT..TTTTTTTTTT..........................................TTTTTT.TTTTTTTT.TTTTT......TTTT..TTRRRR.....WWWWWWW",
+  "RRRRRRRRRRRRRR.RT...........TTTTTT..TTTTTTTTTTTTTT.............TTT...T...WWWWWWWWWWWWWWWWWWWWWWWWWWWWWW................T.T...T.TT.T...T..T.T...TTTTTTTT..TTTTTTTTTT.......................T....TTTTTTTTTTTTT.TTTTTT.TTTTTTTT.TTTT........TT....TRRRR.....WWWWWWW",
+  "RRRRRRRRRRRRRR.RT..T.T.T.T..........TTTTTTTTTTTTTT....T..................WWWWWWWWWWWWWWWpWWWWWWWWWWWWWW...T.TT...............................................................T....T...T.T......TTTTTTTTTTTTT........................T.......T..TRRRR.....WWWWWWW",
+  "RR.............RT...................TTTTTTTTTTTTTT........T..........T..............pWWp...........................T.T.T.T.T.T.TT.T.T.T..T.T.T............................................T....TTTTTTTTTTTTT...................................TRRR......WpWpWWW",
+  "RR.............RT..T.T.T.T..........TTTTTTTTTTTTTT....T.......................bbbb...WW.......bbbbb.......T.TT...........................................WWWWWWWWWWWWWW......T....T...T.T......TTTTTTTTTTTTT........................T.......T..TRR.......WWWWWWW",
+  "RR.............RT...........TTTTTT..TTTTTTTTTTTTTT.............TTT...T........TTTT...WW.......TTTTT....................T.T...T.TT.T...T..T.T...TTTTTTTT..WWWWWWWWWWWWWW...................T....TTTTTTTTTTTTT.TTTTTT.TTTTTTTT.TTTb........bb....TRR.......WWWWWWW",
+  "RR.............RTT..........TTTTTT............................TTTT............TTTT...WW.......TTTTT............................................TTTTTTTT..WWWWWWWWWWWWWW..............................TTTTTTT.TTTTTT.TTTTTTTT.TTTTb......bTTb..bTRRR......WWWWWWW",
+  "RR............RRTTTTTTTTTT..TTTTTTTTT..TT.....TTTTTT..T...T.T.TTTTT..TTTT..TT.TTTT...WW...b.b.TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT.T.T..T.T.T.TTTTTTTT..WWWWWWWWWWWWWW....TTT.TT.T...T.T.TT.TTTTTTT.TTTTTTT.TTTTTT.TTTTTTTT.TTTTTbbbbbbTTTTbbTTRRRRR....WWWWWWW",
+  "RR............RRTTTTTTTTTT..TTTTTTTTT..TT.....TTTTTT..T...T.T.TTTTT..TTTT..TT.TTTT...WW...T.T.TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT.T.T..T.T.T.TTTTTTTT..WWWWWWWWWWWWWW....TTT.TT.T...T.T.TT.TTTTTTT.TTTTTTT.TTTTTT.TTTTTTTT.TTTTTTTTTTTTTTTTTTTRRRRR....WWWWWWW",
+  "TT............TTTTTTTTTTTT..TTTTTTTTT..TT.....TTTTTT..T...T.T.TTTTT..TTTT..TT.TTTT...WW...T.T.TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT.T.T..T.T.T.TTTTTTTT..WWWWWWWWWWWWWW....TTT.TT.T...T.T.TT.TTTTTTT.TTTTTTT.TTTTTT.TTTTTTTT.TTTTTTTTTTTTTTTTTTTRRRRR....WWWWWWW",
+  "TT............TTTTTTTTTTTT..TTTTTTTTT..TT.....TTTTTT..T...T.T.TTTTT..TTET..TT.TTTT...WW...T.T.TTTTTTTTTETTTTTTTTTTTTTTTTTTTTTTTTTTT.T.T..T.T.T.TTTTTTTT..WWWWWWWWWWWWWW....TTT.TT.T...T.T.TT.TTTTTTT.TTTTTTT.TTTTTT.TTTTTTTT.TTTTTTTTTTTTTTTTTTTRRRER....WWWWWWW",
+  "TT............TTTTTTTTTTTT..TTTTTTTTT...T.....TTTT............TTTTT..................WW.......................TTTT.......TT...TTTT.............TTT.......WWWWWWWWWWWWWW.......................TTTTTT.TT...................T..TTTTT.......................WWWWWWW",
+  "TT.............TTTTTTTTTTT..TTTTTTTTT...T..........T......T....TTT...................WW...R........RRRR........TT..T.T......T..TT...T....T...T.TT....T...WWWWWWWWWWWWWW...................T....TTTTT.T.......TTTTT..TTTTTTTT.TTTT..TTT...................WWWWWWW",
+  "TT......................................T.............T...............T..............WW.....R...........RRR.......................T...............T......WWWWWWWWWWWWWW.....T.....T...T.T............T.......TTTTT..TTTTTTTT..............TTTT...........WWWWWWW",
+  "TT......................................T..........T......T.T........................pp...R........RRRR............T.T......T.......T.T..T.T.T.......T....................................T..........T.......TTTTT..TTTTTTTT.......TTT.TT................WWWWWWW",
+  "TT......................................T.............T...............T..............WW.....R...........RRR.......................T...............T.........................T.....T...T.T............T.......TTTTT..TTTTTTTT..............TTTT...........WWWWWWW",
+  "TT.............TTTTTTTTTTT..TTTTTTTTTT..TTTTTT.....T......T....Tbb...................WW...R........RRRR........bb..T.T......T..bb...T....T...T.TT....T....................................T....TTTTTTT.......TTTTT..TTTTTTTTTTTTT..TTT...................WWWWWWW",
+  "TT............TTTTTTTTTTTT..TTTTTTTTTT..TTTTTTTTTT............TTTTb..................WW.......................bTTb.......bb...bTTb.............TTT............................................TTTTTTTTT.............TTTTTTTTTTTTTT.......................WWWWWWW",
+  "TTTTTTTTTTTTTTTTTTTTTTTTTT..TTTTTTTTTT..TTTTTTTTTTTTTTT...T.T.TTTTTbbbbbbbbbbbbbbbbb.WWbbbbbbbbbbbbbbbbbbbbb..TTTTbbbbb..TTbbbTTTTT.T.T..T.T.T.TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT...TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTRRRRR....WWWWWWW",
+  "TTTTTTTTTTTTTTTTTTTTTTTTTT..TTTTTTTTTT..TTTTTTTTTTTTTTT...T.T.TTTTTTTTTTTTTTTTTTTTTT.WWTTTTTTTTTTTTTTTTTTTTT..TTTTTTTTT..TTTTTTTTTT.T.T..T.T.T.TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT...TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTRRRRR....WWWWWWW",
+  "RRRRRRRRRRRRRRRRRRRRRRRRRR..RRRRTTTTTT..TTTTTTTTTTTTTTT...T.T.TTTTTTTTTTTTTTTTTTTTTT.WWTTTTTTTTTTTTTTTTTTTTT..TTTTTTTTT..TTTTTTTTTT.T.T..T.T.T.TRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRR...RRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRR....WWWWWWW",
+  "RRRRRRRRRRRERRRRRRRRRRRRRR..RRRRTTTTTT..TTTTTTTTTTTTTTT...T.T.TTTTTTTTTTTTTTTTTTTTET.WWTTTTTTTTTTTTTTTTTTTTT..TTTTTTETT..TTTTTTTTTT.T.T..T.T.T.TRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRR...RRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRR....WWWWWWW",
+  "RRRR.........................RRRTTTTTT........................TTTT............TTTT...WW.......................TTTTTT.....TTTTTTTTT...............RRRRR......RRRRRRRRRRR..RRRRRRRRRRRRRR...........................................RRRRRRRRRRRRRRRRRRR....WWWWWWW",
+  "RRR..##.##....................RRTTTTTTTTTTTTTTTTTTTTTTT........TT......###.....TT....WW.T...T...........T.....TTTTT......TTTTTTTTT....T..T.T.T....RRRR.......RRRRRRR......RRRRRRRRRRRR............................................RRRRRRRRRRRRRRRRRRR....WWWWWWW",
+  "RR...##.##........................TTTTTTTTTTTTTTTTTTTTT.............G.G#E#G.G..TT....WW...T...............T....TTT.......TTTTTTTT.T.T..............RRR...R...RRRRRR.......RRRRRRRRRRR....................................................................WWWWWWW",
+  "R.....................................TTTTTTTTTTTTTTTTT...T....................TT..T.WW.T...T.....T..T..T.............................T..T.T.T......RR..R.R.............................................................................................wWWWWWWW",
+  "RR....##.##...........................TTTTTTTTTTTTTTTTT.............G.G...G.G..TT....WW...T...............T....bbb............bbb.T.T....................R...RRRRRR.......RRRRRRRRRRR..WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW",
+  "RRR...##.##...................RRTT....TTTTTTTTTTTTTTTTT........Tb..............TT....WW.T...T...........T.....bTTT............TTTb....T..T.T.T...............RRRRRRR......RRRRRRRRRRRR.WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW",
+  "RRRR.........................RRRTT............................TTTb............bTTb...WW.......................TTTT............TTTT..................RR......RRRRRRRRRRR..RRRRRRRRRRRRRRWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW",
+  "RRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTbbbbbbbbbbbbTTTTbbbWWbbbbbbbbbbbbbbbbbbbbbbbTTTTbbbbbbbbbbbbTTTTTTTTTTTTTTTTTTRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW",
+  "RRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTWWTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW"
+];
+var COLS = 16, ROWS = 8;
+var TW = 16, TH = 11;               /* tiles por tela */
+var TILE_W = 20, TILE_H = 15;       /* px por tile */
+var W = TW * TILE_W, PH = TH * TILE_H, H = 192;  /* 320 x 165 + rodapé de 27 (corações, espada e mini-mapa) */
+
+var START = { col: 7, row: 7 };     /* H8 */
+var START_CAVE = { x: 4, y: 1 };    /* tile 12 da tela inicial */
+/* Entradas reais das 8 dungeons (sem interior: encostou, pegou) */
+var DUNGEONS = [
+  { col: 7,  row: 3, dx: 7,  dy: 4 },   /* 1 Águia  H4 */
+  { col: 12, row: 3, dx: 7,  dy: 4 },   /* 2 Lua    M4 */
+  { col: 4,  row: 7, dx: 8,  dy: 4 },   /* 3 Manji  E8 */
+  { col: 5,  row: 4, dx: 8,  dy: 4 },   /* 4 Serpente F5 (ilha, jangada) */
+  { col: 11, row: 0, dx: 7,  dy: 4 },   /* 5 Lagarto L1 */
+  { col: 2,  row: 2, dx: 7,  dy: 4 },   /* 6 Dragão C3 (cemitério) */
+  { col: 2,  row: 4, dx: 7,  dy: 4 },   /* 7 Demônio C5 (lagoa da flauta) */
+  { col: 13, row: 6, dx: 10, dy: 2 }    /* 8 Leão   N7 (árvore solitária) */
+];
+/* Passagens dos itens do original, sem mudar o desenho da tela:
+   jangada F6->F5, lagoa drenada do C5 e árvore queimada do N7. */
+var OVERRIDES = [
+  [5, 5, 8, 0, "w"], [5, 5, 8, 1, "w"], [5, 5, 8, 2, "w"], [5, 5, 8, 3, "w"],
+  [2, 4, 7, 4, "E"], [2, 4, 7, 5, "w"], [2, 4, 7, 6, "w"],
+  [13, 6, 10, 2, "E"]
+];
+/* Os 5 Heart Containers escondidos do overworld (First Quest):
+   L8 caverna da bomba, M3 pedra, H5 arbusto queimado,
+   P3 ilha da jangada, P6 dock da escada. Os outros 8 vêm
+   das dungeons, junto com cada pedaço da Triforce: total 16. */
+var HEARTS = [
+  { col: 11, row: 7, dx: 8, dy: 2 },
+  { col: 12, row: 2, dx: 2, dy: 7 },
+  { col: 7,  row: 4, dx: 7, dy: 5 },
+  { col: 15, row: 2, dx: 6, dy: 6 },
+  { col: 15, row: 5, dx: 9, dy: 5 }
+];
+var FAIRY_SCREENS = [{ col: 9, row: 3 }, { col: 3, row: 4 }];  /* J4 e D5 */
+
+function dungeonAt(col, row) {
+  for (var i = 0; i < DUNGEONS.length; i++)
+    if (DUNGEONS[i].col === col && DUNGEONS[i].row === row) return i;
+  return -1;
+}
+function seeded(seed) {
+  var s = seed >>> 0;
+  return function () {
+    s = (s * 1664525 + 1013904223) >>> 0;
+    return s / 4294967296;
+  };
+}
+
+/* Grade da tela direto dos dados do mapa original */
+var gridCache = {};
+function screenGrid(col, row) {
+  var key = col + "," + row;
+  if (gridCache[key]) return gridCache[key];
+  var grid = [], x, y;
+  for (y = 0; y < TH; y++) {
+    var line = MAP_ROWS[row * TH + y].substr(col * TW, TW);
+    grid.push(line.split(""));
+  }
+  OVERRIDES.forEach(function (o) {
+    if (o[0] === col && o[1] === row) grid[o[3]][o[2]] = o[4];
+  });
+  gridCache[key] = grid;
+  return grid;
+}
+function solidTile(t) { return "TRWbEG#".indexOf(t) >= 0; }
+
+/* ================= Estado ================= */
+var canvas = document.getElementById("game");
+/* alpha:false = canvas opaco, o navegador não mistura com o fundo
+   a cada frame (o jogo pinta todos os pixels mesmo) */
+var ctx = canvas.getContext("2d", { alpha: false });
+ctx.imageSmoothingEnabled = false;
+var g = ctx;   /* contexto alvo do px(): tela ou canvas de cache */
+/* O canvas interno acompanha a proporção da janela: a área de jogo
+   (320x180) fica centrada e o resto é o mesmo bege do chão, então o
+   jogo preenche a tela sem sobra de outra cor e sem deformar pixel. */
+var VIEW_OX = 0, VIEW_OY = 0;
+function resizeCanvas() {
+  var aspect = window.innerWidth / Math.max(1, window.innerHeight);
+  if (aspect > W / H) {
+    canvas.height = H;
+    canvas.width = Math.round(H * aspect);
+  } else {
+    canvas.width = W;
+    canvas.height = Math.round(W / aspect);
+  }
+  VIEW_OX = Math.round((canvas.width - W) / 2);
+  VIEW_OY = Math.round((canvas.height - H) / 2);
+  ctx.imageSmoothingEnabled = false;
+}
+window.addEventListener("resize", resizeCanvas);
+resizeCanvas();
+
+var state = "play";            /* play | scroll */
+var player, enemies, drops, shots, found, heartsFound, scrollAnim, visited, frame = 0;
+var hasSword, pieceFlash, edgeLock, winAt = 0, introAt = 0;
+
+function resetGame() {
+  player = {
+    col: START.col, row: START.row,
+    x: 152, y: 80, dir: "right", speed: 2.0,
+    hp: 6, maxHp: 6,           /* 3 corações */
+    swing: 0, swingCd: 0, invuln: 0, walk: 0, moving: false
+  };
+  found = DUNGEONS.map(function () { return false; });
+  heartsFound = HEARTS.map(function () { return false; });
+  visited = {};
+  markVisited(START.col, START.row);
+  drops = []; shots = [];
+  hasSword = false; pieceFlash = null; scrollAnim = null; edgeLock = 0;
+  state = "play";
+  spawnEnemies();
+}
+function pieces() { return found.filter(Boolean).length; }
+/* telas já exploradas, para o mini-mapa do rodapé ir preenchendo */
+function markVisited(col, row) { visited[col + "," + row] = true; }
+
+/* ================= Inimigos por região ================= */
+var ENEMY_TYPES = {
+  octorok: { hp: 1, speed: .68, dmg: 1, chase: 0,   color: "#982222" },
+  moblin:  { hp: 2, speed: .75, dmg: 1, chase: 80,  color: "#982222" },
+  leever:  { hp: 2, speed: .88, dmg: 1, chase: 100, color: "#a83a4a" },
+  ghini:   { hp: 2, speed: .7,  dmg: 1, chase: 90,  color: "#f0ead8" },
+  tektite: { hp: 1, speed: 1.05, dmg: 1, chase: 0,   color: "#2848d8" },
+  lynel:   { hp: 4, speed: .8,  dmg: 2, chase: 120, color: "#6e1414" },
+  zora:    { hp: 2, speed: 0,   dmg: 1, chase: 0,   color: "#2848d8" }
+};
+function screenCounts(col, row) {
+  var grid = screenGrid(col, row), c = { water: 0, sand: 0, tree: 0, ground: 0, gray: 0 };
+  for (var y = 0; y < TH; y++) for (var x = 0; x < TW; x++) {
+    var t = grid[y][x];
+    if (t === "W" || t === "w") c.water++;
+    else if (t === "s") c.sand++;
+    else if (t === "T" || t === "b" || t === "B") c.tree++;
+    else if (t === "G") c.gray++;
+    else if (!solidTile(t)) c.ground++;
+  }
+  return c;
+}
+function spawnEnemies() {
+  enemies = [];
+  var col = player.col, row = player.row;
+  var rnd = seeded(col * 733 + row * 389 + 5);
+  var c = screenCounts(col, row);
+  var graveyard = (col <= 3 && row >= 2 && row <= 3) || (col <= 1 && row >= 4 && row <= 5);
+  var pool;
+  if (graveyard) pool = ["ghini", "ghini", "ghini"];
+  else if (row <= 1) pool = col >= 8 ? ["tektite", "lynel", "tektite"] : ["tektite", "tektite", "octorok"];
+  else if (c.sand > 40) pool = ["leever", "leever", "octorok"];
+  else if (c.water > 70 && c.ground < 40) pool = ["zora", "zora"];
+  else if (c.tree > 50) pool = ["moblin", "moblin", "octorok"];
+  else if (c.water > 25) pool = ["octorok", "moblin", "zora"];
+  else pool = ["octorok", "octorok", "moblin"];
+  var isStart = col === START.col && row === START.row;
+  var count = isStart ? 1 : (pool[0] === "zora" && pool.length === 2 ? 2 : (row <= 1 || col >= 12 ? 5 : 4));
+  var grid = screenGrid(col, row);
+  var tries = 0;
+  while (enemies.length < count && tries < 400) {
+    tries++;
+    var type = isStart ? "octorok" : pool[Math.floor(rnd() * pool.length)];
+    var tx = Math.floor(rnd() * TW);
+    var ty = Math.floor(rnd() * TH);
+    var t = grid[ty][tx];
+    /* py nunca negativo: nascer fora da tela fazia o limite da
+       borda empurrar o bicho 1px para baixo no mesmo quadro do
+       passo de lado — um deslize diagonal */
+    var px = tx * TILE_W + 2, py = Math.max(0, ty * TILE_H - 1);
+    if (type === "zora") { if (t !== "W") continue; }
+    else if (solidTile(t) || t === "w") continue;
+    if (Math.abs(px - player.x) < 70 && Math.abs(py - player.y) < 60) continue;
+    var def = ENEMY_TYPES[type];
+    var startDir = ["up", "down", "left", "right"][Math.floor(rnd() * 4)];
+    enemies.push({
+      type: type, x: px, y: py, hp: def.hp,
+      dir: startDir, face: startDir, walk: Math.floor(rnd() * 12),
+      detour: null, detourT: 0, chaseT: 0,
+      t: Math.floor(rnd() * 90), flash: 0, kbx: 0, kby: 0,
+      phase: Math.floor(rnd() * 240), shootCd: 100 + Math.floor(rnd() * 90)
+    });
+  }
+}
+
+/* ================= Som (bleeps) ================= */
+var audioCtx = null;
+function beep(freq, dur, type, vol, slideTo) {
+  try {
+    if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    if (audioCtx.state === "suspended") audioCtx.resume();
+    var o = audioCtx.createOscillator(), g = audioCtx.createGain();
+    o.type = type || "square";
+    o.frequency.setValueAtTime(freq, audioCtx.currentTime);
+    if (slideTo) o.frequency.exponentialRampToValueAtTime(slideTo, audioCtx.currentTime + dur);
+    g.gain.setValueAtTime(vol || .05, audioCtx.currentTime);
+    g.gain.exponentialRampToValueAtTime(.0001, audioCtx.currentTime + dur);
+    o.connect(g); g.connect(audioCtx.destination);
+    o.start(); o.stop(audioCtx.currentTime + dur);
+  } catch (e) { /* sem som, sem problema */ }
+}
+function sfx(name) {
+  if (name === "swing") beep(900, .09, "square", .035, 300);
+  else if (name === "hit") beep(220, .1, "square", .06, 90);
+  else if (name === "kill") beep(520, .08, "square", .05, 140);
+  else if (name === "hurt") beep(160, .18, "sawtooth", .06, 70);
+  else if (name === "heart") { beep(880, .09, "sine", .06); setTimeout(function () { beep(1320, .12, "sine", .06); }, 80); }
+  else if (name === "piece") [523, 659, 784, 1046].forEach(function (f, i) {
+    setTimeout(function () { beep(f, .16, "square", .055); }, i * 110);
+  });
+  else if (name === "beam") beep(1400, .12, "square", .03, 700);
+}
+
+/* ================= Entrada ================= */
+var keys = {};
+/* Ordem em que as direções foram apertadas: o Link só anda nos 4
+   sentidos cardeais, um eixo por vez, como no Zelda original.
+   Apertou duas direções, vale a última apertada; soltou ela, a
+   anterior que ainda estiver segurada volta a valer. Nunca os
+   dois eixos juntos, nunca diagonal. */
+var dirOrder = [];
+var dirCount = {};   /* seta e WASD contam como a mesma direção */
+function pressDir(dir) {
+  dirCount[dir] = (dirCount[dir] || 0) + 1;
+  if (keys[dir]) return;
+  keys[dir] = true;
+  dirOrder.push(dir);
+}
+function releaseDir(dir) {
+  dirCount[dir] = Math.max(0, (dirCount[dir] || 0) - 1);
+  if (dirCount[dir] > 0) return;
+  keys[dir] = false;
+  var i = dirOrder.indexOf(dir);
+  if (i >= 0) dirOrder.splice(i, 1);
+}
+var DIR_KEYS = {
+  ArrowUp: "up", KeyW: "up", ArrowDown: "down", KeyS: "down",
+  ArrowLeft: "left", KeyA: "left", ArrowRight: "right", KeyD: "right"
+};
+document.addEventListener("keydown", function (e) {
+  if (state === "intro") { state = "play"; return; }
+  if (state === "win" && frame - winAt < 60 * 22) { winAt = frame - 60 * 22; return; }
+  if (state === "win" && frame - winAt > 60 * 22 + 90) { resetGame(); return; }
+  if (DIR_KEYS[e.code] || e.code === "Space") e.preventDefault();
+  if (DIR_KEYS[e.code] && !e.repeat) pressDir(DIR_KEYS[e.code]);
+  if ((e.code === "KeyX" || e.code === "KeyJ" || e.code === "Space" || e.code === "KeyK") && !e.repeat) attack();
+  if (e.code === "KeyR" && !e.repeat) resetGame();
+});
+document.addEventListener("keyup", function (e) {
+  if (DIR_KEYS[e.code]) releaseDir(DIR_KEYS[e.code]);
+});
+function bindHold(el, on, off) {
+  function start(e) { e.preventDefault(); el.classList.add("pressed"); on(); }
+  function end(e) { e.preventDefault(); el.classList.remove("pressed"); if (off) off(); }
+  el.addEventListener("pointerdown", start);
+  el.addEventListener("pointerup", end);
+  el.addEventListener("pointerleave", end);
+  el.addEventListener("pointercancel", end);
+  el.addEventListener("contextmenu", function (e) { e.preventDefault(); });
+}
+Array.prototype.forEach.call(document.querySelectorAll(".dpad button[data-dir]"), function (btn) {
+  var dir = btn.getAttribute("data-dir");
+  bindHold(btn, function () { pressDir(dir); }, function () { releaseDir(dir); });
+});
+bindHold(document.getElementById("btn-attack"), function () { attack(); });
+
+/* ================= Colisão =================
+   Salas "maiores" para andar sem mudar o desenho das telas: a caixa
+   de colisão é bem menor que o sprite (10x9 dentro de 16x18, nos
+   pés, como no Zelda original) e o bloco sólido encolhe 1px de cada
+   lado na colisão. Um corredor de 1 tile ganha folga de sobra e o
+   Link não fica esbarrando em todo canto. */
+var BODY = { dx: 3, dy: 5, w: 10, h: 9 };
+var SOLID_INSET = 1;
+function boxHitsSolid(col, row, x, y, w, h, ghost, inset) {
+  var grid = screenGrid(col, row);
+  var ins = inset || 0;
+  var x0 = Math.floor((x - ins) / TILE_W), x1 = Math.floor((x + w + ins) / TILE_W);
+  var y0 = Math.floor((y - ins) / TILE_H), y1 = Math.floor((y + h + ins) / TILE_H);
+  for (var ty = y0; ty <= y1; ty++) for (var tx = x0; tx <= x1; tx++) {
+    if (tx < 0 || ty < 0 || tx >= TW || ty >= TH) continue;
+    var t = grid[ty][tx];
+    if (ghost && (t === "b" || t === "B" || t === "G")) continue;
+    if (!solidTile(t)) continue;
+    /* sobreposição de verdade com o retângulo do tile encolhido */
+    if (x < tx * TILE_W + TILE_W - ins && x + w > tx * TILE_W + ins &&
+        y < ty * TILE_H + TILE_H - ins && y + h > ty * TILE_H + ins) return t;
+  }
+  return null;
+}
+function bodyFree(x, y, ghost) {
+  return !boxHitsSolid(player.col, player.row,
+    x + BODY.dx, y + BODY.dy, BODY.w, BODY.h, ghost, SOLID_INSET);
+}
+function moveEntity(e, dx, dy, ghost) {
+  var moved = false;
+  if (dx && bodyFree(e.x + dx, e.y, ghost)) { e.x += dx; moved = true; }
+  if (dy && bodyFree(e.x, e.y + dy, ghost)) { e.y += dy; moved = true; }
+  return moved;
+}
+/* Movimento do Link com deslize de canto: encostou na parede perto
+   de uma passagem, ele escorrega de lado até alinhar e entrar, em
+   vez de travar esbarrando. Parede lisa continua barrando. */
+function movePlayer(dx, dy) {
+  var step = Math.max(Math.abs(dx), Math.abs(dy));
+  if (!step) return;
+  if (bodyFree(player.x + dx, player.y + dy)) {
+    player.x += dx; player.y += dy;
+    return;
+  }
+  /* tenta andar o que dá até encostar, sem parar longe da parede */
+  var frac = .5;
+  while (frac > .12) {
+    if (bodyFree(player.x + dx * frac, player.y + dy * frac)) {
+      player.x += dx * frac; player.y += dy * frac;
+      return;
+    }
+    frac /= 2;
+  }
+  /* deslize: procura o menor desvio de lado que libera a passagem */
+  var horiz = Math.abs(dx) >= Math.abs(dy);
+  for (var off = 1; off <= 9; off++) {
+    var signs = [1, -1];
+    for (var s = 0; s < 2; s++) {
+      var ox = horiz ? 0 : off * signs[s];
+      var oy = horiz ? off * signs[s] : 0;
+      if (!bodyFree(player.x + ox, player.y + oy)) continue;
+      if (!bodyFree(player.x + ox + dx, player.y + oy + dy)) continue;
+      var slide = Math.min(step, off);
+      if (horiz) player.y += slide * signs[s];
+      else player.x += slide * signs[s];
+      return;
+    }
+  }
+}
+
+/* ================= Combate ================= */
+var DIRV = { up: [0, -1], down: [0, 1], left: [-1, 0], right: [1, 0] };
+/* O bicho só anda para onde tem passagem: antes de virar, confere
+   se o caminho à frente está livre (parede e borda da tela). Assim
+   ele atravessa a tela mudando de lado em vez de ficar preso
+   empurrando uma parede olhando para um lado só. */
+function enemyStepFree(en, dir, dist) {
+  var v = DIRV[dir];
+  var nx = en.x + v[0] * dist, ny = en.y + v[1] * dist;
+  if (nx < 0 || nx > W - 16 || ny < 0 || ny > PH - 16) return false;
+  return bodyFree(nx, ny, en.type === "ghini");
+}
+function pickEnemyDir(en, prefs) {
+  var dists = [9, 4, 1];
+  for (var d = 0; d < dists.length; d++)
+    for (var i = 0; i < prefs.length; i++)
+      if (enemyStepFree(en, prefs[i], dists[d])) return prefs[i];
+  return prefs[0];
+}
+/* Ordem de preferência dos lados: quem persegue tenta primeiro o
+   eixo que aproxima do Link, depois o outro eixo (contorna a
+   parede); quem passeia sorteia, com chance de seguir reto. Se
+   bateu, o lado da parede vai para o fim da fila. */
+function enemyPrefs(en, def, dx, dy, dist, blocked) {
+  var dirs = ["up", "down", "left", "right"];
+  var prefs = [];
+  if (def.chase && dist < def.chase) {
+    var horizFirst = Math.abs(dx) >= Math.abs(dy);
+    prefs.push(horizFirst ? (dx >= 0 ? "right" : "left") : (dy >= 0 ? "down" : "up"));
+    prefs.push(horizFirst ? (dy >= 0 ? "down" : "up") : (dx >= 0 ? "right" : "left"));
+    dirs.forEach(function (d) { if (prefs.indexOf(d) < 0) prefs.push(d); });
+  } else {
+    prefs = dirs.slice();
+    for (var i = prefs.length - 1; i > 0; i--) {
+      var j = Math.floor(Math.random() * (i + 1));
+      var tmp = prefs[i]; prefs[i] = prefs[j]; prefs[j] = tmp;
+    }
+    if (!blocked && Math.random() < .45) {
+      prefs.splice(prefs.indexOf(en.dir), 1);
+      prefs.unshift(en.dir);
+    }
+  }
+  if (blocked) {
+    prefs.splice(prefs.indexOf(en.dir), 1);
+    prefs.push(en.dir);
+  }
+  return prefs;
+}
+function attack() {
+  if (state !== "play" || !hasSword) return;
+  if (player.swingCd > 0) return;
+  player.swing = 11; player.swingCd = 16;
+  sfx("swing");
+  var v = DIRV[player.dir];
+  var hx = player.x + 8 + v[0] * 15, hy = player.y + 8 + v[1] * 15;
+  enemies.forEach(function (en) {
+    if (en.hp <= 0) return;
+    if (Math.abs(en.x + 8 - hx) < 17 && Math.abs(en.y + 8 - hy) < 17) hurtEnemy(en, v);
+  });
+  if (player.hp >= player.maxHp) {
+    shots.push({ x: player.x + 6 + v[0] * 14, y: player.y + 6 + v[1] * 14,
+                 vx: v[0] * 3.6, vy: v[1] * 3.6, friendly: true, life: 80 });
+    sfx("beam");
+  }
+}
+function hurtEnemy(en, v) {
+  en.hp -= 1; en.flash = 8;
+  /* empurrão num eixo só: o bicho nunca desliza na diagonal,
+     nem ao apanhar */
+  if (Math.abs(v[0]) >= Math.abs(v[1])) { en.kbx = v[0] * 2.6; en.kby = 0; }
+  else { en.kbx = 0; en.kby = v[1] * 2.6; }
+  if (en.hp <= 0) {
+    sfx("kill");
+    if (Math.random() < .38 && player.hp < player.maxHp)
+      drops.push({ x: en.x + 4, y: en.y + 5, t: 0 });
+  } else sfx("hit");
+}
+function hurtPlayer(dmg, fromX, fromY) {
+  if (player.invuln > 0 || state !== "play") return;
+  player.hp -= dmg; player.invuln = 70;
+  sfx("hurt");
+  var dx = player.x - fromX, dy = player.y - fromY;
+  /* empurrão num eixo só, o dominante: nem apanhando o Link
+     desliza na diagonal */
+  if (Math.abs(dx) >= Math.abs(dy)) moveEntity(player, (dx >= 0 ? 1 : -1) * 10, 0);
+  else moveEntity(player, 0, (dy >= 0 ? 1 : -1) * 10);
+  if (player.hp <= 0) {
+    /* caiu: volta à tela inicial de vida cheia, mantém espada e pedaços */
+    player.col = START.col; player.row = START.row;
+    player.x = 152; player.y = 80; player.dir = "down";
+    player.hp = player.maxHp; player.invuln = 120;
+    drops = []; shots = [];
+    spawnEnemies();
+  }
+}
+
+/* ================= Troca de tela =================
+   Só sai onde o mapa original permite: o tile alinhado na tela
+   vizinha precisa estar livre (ou a até 2 tiles de distância). */
+function entryPos(col, row, edge, along) {
+  var grid = screenGrid(col, row);
+  var horiz = (edge === "left" || edge === "right");
+  var size = horiz ? TILE_H : TILE_W;
+  var limit = horiz ? TH : TW;
+  var base = Math.max(0, Math.min(limit - 1, Math.floor((along + 8) / size)));
+  for (var i = 0; i <= 2; i++) {
+    var offs = i === 0 ? [0] : [i, -i];
+    for (var k = 0; k < offs.length; k++) {
+      var c = base + offs[k];
+      if (c < 0 || c >= limit) continue;
+      var tx = edge === "left" ? 0 : edge === "right" ? TW - 1 : c;
+      var ty = edge === "up" ? 0 : edge === "down" ? TH - 1 : c;
+      if (solidTile(grid[ty][tx])) continue;
+      var pos = horiz
+        ? { x: edge === "left" ? -2 : W - 14, y: i === 0 ? along : c * TILE_H }
+        : { x: i === 0 ? along : c * TILE_W + 2, y: edge === "up" ? -2 : PH - 14 };
+      if (!boxHitsSolid(col, row, pos.x + BODY.dx, pos.y + BODY.dy, BODY.w, BODY.h, false, SOLID_INSET)) return pos;
+      pos = { x: tx * TILE_W + 2, y: ty * TILE_H };
+      if (!boxHitsSolid(col, row, pos.x + BODY.dx, pos.y + BODY.dy, BODY.w, BODY.h, false, SOLID_INSET)) return pos;
+    }
+  }
+  return null;
+}
+function tryScroll(edge) {
+  var toCol = player.col + (edge === "left" ? -1 : edge === "right" ? 1 : 0);
+  var toRow = player.row + (edge === "up" ? -1 : edge === "down" ? 1 : 0);
+  if (toCol < 0 || toCol >= COLS || toRow < 0 || toRow >= ROWS) return false;
+  var entryEdge = { left: "right", right: "left", up: "down", down: "up" }[edge];
+  var along = (edge === "left" || edge === "right") ? player.y : player.x;
+  var pos = entryPos(toCol, toRow, entryEdge, along);
+  if (!pos) return false;
+  scrollAnim = {
+    t: 0, dir: edge, fromCol: player.col, fromRow: player.row,
+    toCol: toCol, toRow: toRow, px: pos.x, py: pos.y,
+    sx: player.x, sy: player.y
+  };
+  state = "scroll";
+  return true;
+}
+
+/* ================= Atualização ================= */
+function update() {
+  frame++;
+  if (state === "scroll" && scrollAnim) {
+    scrollAnim.t += 1 / 16;
+    if (scrollAnim.t >= 1) {
+      player.col = scrollAnim.toCol; player.row = scrollAnim.toRow;
+      player.x = scrollAnim.px; player.y = scrollAnim.py;
+      markVisited(player.col, player.row);
+      scrollAnim = null; state = "play";
+      edgeLock = 25;                 /* só troca de novo depois de sair da borda */
+      drops = []; shots = [];
+      spawnEnemies();
+      warmNeighbors(player.col, player.row);
+    }
+    return;
+  }
+  if (state !== "play") return;
+
+  if (player.swing > 0) player.swing--;
+  if (player.swingCd > 0) player.swingCd--;
+  if (player.invuln > 0) player.invuln--;
+
+  /* Só a última direção apertada anda, num eixo só: apertar cima
+     e direita juntos não vira diagonal, vira só o último dos dois.
+     O deslize de canto do movePlayer continua, para não esbarrar
+     nas paredes ao alinhar com uma passagem. */
+  var dir = dirOrder.length ? dirOrder[dirOrder.length - 1] : null;
+  player.moving = !!dir;
+  if (player.moving) {
+    player.dir = dir;
+    player.walk += .26;
+    var v = DIRV[dir];
+    movePlayer(v[0] * player.speed, v[1] * player.speed);
+  }
+
+  /* troca de tela ao cruzar a borda */
+  if (edgeLock > 0) edgeLock--;
+  if (player.x > 6 && player.x < W - 22 && player.y > 6 && player.y < PH - 22)
+    edgeLock = 0;
+  var edge = null;
+  if (player.x < -6) edge = "left";
+  else if (player.x > W - 10) edge = "right";
+  else if (player.y < -7) edge = "up";
+  else if (player.y > PH - 9) edge = "down";
+  if (edge && !edgeLock && tryScroll(edge)) return;
+  player.x = Math.max(-6, Math.min(W - 10, player.x));
+  player.y = Math.max(-7, Math.min(PH - 9, player.y));
+
+  /* encostou na entrada da dungeon: pegou o pedaço */
+  var di = dungeonAt(player.col, player.row);
+  if (di >= 0 && !found[di]) {
+    var d = DUNGEONS[di];
+    if (Math.abs(player.x + 8 - (d.dx * TILE_W + 10)) < 20 &&
+        Math.abs(player.y + 8 - (d.dy * TILE_H + 7)) < 18) {
+      found[di] = true;
+      /* cada pedaço da Triforce: +1 coração de vida máxima e enche */
+      player.maxHp += 2;
+      player.hp = player.maxHp;
+      sfx("piece");
+      pieceFlash = { x: d.dx * TILE_W - 1, y: d.dy * TILE_H - 24, until: frame + 90 };
+      if (pieces() >= 8) { state = "win"; winAt = frame; }
+    }
+  }
+  /* Heart Container escondido: encostou, pegou, +1 coração */
+  for (var hi = 0; hi < HEARTS.length; hi++) {
+    var hh = HEARTS[hi];
+    if (!heartsFound[hi] && player.col === hh.col && player.row === hh.row &&
+        Math.abs(player.x + 8 - (hh.dx * TILE_W + 10)) < 18 &&
+        Math.abs(player.y + 8 - (hh.dy * TILE_H + 7)) < 16) {
+      heartsFound[hi] = true;
+      player.maxHp += 2;
+      player.hp = player.maxHp;
+      sfx("piece");
+      pieceFlash = { x: hh.dx * TILE_W - 1, y: hh.dy * TILE_H - 24, until: frame + 90 };
+    }
+  }
+  /* caverna da espada */
+  if (!hasSword && player.col === START.col && player.row === START.row) {
+    if (Math.abs(player.x + 8 - (START_CAVE.x * TILE_W + 10)) < 22 &&
+        Math.abs(player.y + 8 - (START_CAVE.y * TILE_H + 7)) < 30) {
+      hasSword = true;
+      sfx("piece");
+      pieceFlash = { x: player.x - 3, y: player.y - 22, until: frame + 90 };
+    }
+  }
+  /* fonte das fadas (J4 e D5) */
+  for (var fi = 0; fi < FAIRY_SCREENS.length; fi++) {
+    var fs = FAIRY_SCREENS[fi];
+    if (player.col === fs.col && player.row === fs.row && player.hp < player.maxHp &&
+        Math.abs(player.x - 150) < 58 && Math.abs(player.y - 60) < 52) {
+      player.hp = player.maxHp; sfx("heart");
+    }
+  }
+
+  /* inimigos */
+  enemies = enemies.filter(function (en) { return en.hp > 0; });
+  enemies.forEach(function (en) {
+    var def = ENEMY_TYPES[en.type];
+    if (en.flash > 0) en.flash--;
+    /* apanhando, o bicho só desliza pelo empurrão (um eixo só) e
+       não soma o passo normal por cima — somar os dois fazia ele
+       andar na diagonal. O sprite gira para o lado do empurrão. */
+    var knocked = !!(en.kbx || en.kby) && en.type !== "zora";
+    if (en.kbx || en.kby) {
+      if (knocked) {
+        en.face = en.kbx ? (en.kbx > 0 ? "right" : "left")
+                         : (en.kby > 0 ? "down" : "up");
+        moveEntity(en, en.kbx, en.kby, en.type === "ghini");
+        en.x = Math.max(0, Math.min(W - 16, en.x));
+        en.y = Math.max(0, Math.min(PH - 16, en.y));
+      }
+      en.kbx *= .7; en.kby *= .7;
+      if (Math.abs(en.kbx) < .2) en.kbx = 0;
+      if (Math.abs(en.kby) < .2) en.kby = 0;
+    }
+    en.t--;
+    var dx = player.x - en.x, dy = player.y - en.y;
+    var dist = Math.sqrt(dx * dx + dy * dy) || 1;
+    if (en.type === "zora") {
+      en.phase++;
+      /* na água ele vira para o lado do Link e mexe os pezinhos */
+      en.face = Math.abs(dx) >= Math.abs(dy) ? (dx >= 0 ? "right" : "left")
+                                              : (dy >= 0 ? "down" : "up");
+      en.walk += .18;
+      en.shootCd--;
+      if (en.shootCd <= 0 && dist < 170) {
+        en.shootCd = 150;
+        shots.push({ x: en.x + 6, y: en.y + 5, vx: dx / dist * 1.8, vy: dy / dist * 1.8,
+                     friendly: false, life: 120 });
+      }
+    } else if (!knocked) {
+      /* Movimento só nos 4 sentidos cardeais, um eixo por vez,
+         como no Zelda original: nunca diagonal. Quem persegue
+         alterna trechos horizontais e verticais — decide um eixo,
+         anda reto nele por um trecho e só então reavalia. Decidir
+         a cada quadro pelo eixo maior fazia ele trocar de eixo
+         quadro a quadro e descer em escadinha diagonal. */
+      var chasing = !!(def.chase && dist < def.chase);
+      if (!chasing) {
+        en.chaseT = 0;
+        if (en.t <= 0) {
+          en.dir = pickEnemyDir(en, enemyPrefs(en, def, dx, dy, dist, false));
+          en.t = 45 + Math.floor(Math.random() * 55);
+        }
+      } else {
+        en.chaseT--;
+        if (en.detourT > 0) en.detourT--;
+        var curHoriz = en.dir === "left" || en.dir === "right";
+        var alignedH = Math.abs(dx) <= 2, alignedV = Math.abs(dy) <= 2;
+        var curAligned = curHoriz ? alignedH : alignedV;
+        /* reavalia no fim do trecho, ou antes se já alinhou com o
+           Link no eixo atual (aí vira para o outro eixo); o mínimo
+           de quadros por trecho evita virar de um lado para o
+           outro sem sair do lugar quando está em cima do Link */
+        if (en.chaseT <= 0 || (curAligned && en.chaseT <= 18 && !(alignedH && alignedV))) {
+          var wantHoriz = alignedH ? false : alignedV ? true : Math.abs(dx) >= Math.abs(dy);
+          var primary = wantHoriz ? (dx >= 0 ? "right" : "left") : (dy >= 0 ? "down" : "up");
+          var secondary = wantHoriz ? (dy >= 0 ? "down" : "up") : (dx >= 0 ? "right" : "left");
+          if (enemyStepFree(en, primary, 6)) {
+            en.dir = primary;
+            en.detour = null;
+          } else {
+            /* eixo que aproxima tapado: desvia pelo outro eixo e
+               segura o desvio pelo trecho inteiro, em vez de ficar
+               subindo e descendo preso ao lado da parede */
+            if (!en.detour || en.detourT <= 0 || !enemyStepFree(en, en.detour, 4)) {
+              var opposite = { up: "down", down: "up", left: "right", right: "left" }[secondary];
+              en.detour = enemyStepFree(en, secondary, 4) ? secondary : opposite;
+              en.detourT = 90;
+            }
+            en.dir = en.detour;
+          }
+          en.chaseT = 30;
+        }
+      }
+      var ev = DIRV[en.dir];
+      var sp = def.speed * (en.type === "tektite" ? (Math.sin(frame * .12 + en.phase) > 0 ? 1.6 : .15) : 1);
+      var ox = en.x, oy = en.y;
+      moveEntity(en, ev[0] * sp, ev[1] * sp, en.type === "ghini");
+      en.x = Math.max(0, Math.min(W - 16, en.x));
+      en.y = Math.max(0, Math.min(PH - 16, en.y));
+      if (en.x !== ox || en.y !== oy) {
+        /* andou: o sprite vira para o lado do passo e os pezinhos
+           alternam conforme a distância andada, não pelo relógio */
+        en.face = en.dir;
+        en.walk += Math.abs(en.x - ox) + Math.abs(en.y - oy);
+      } else {
+        /* bateu na parede ou na borda: vira na hora para um lado
+           livre e segue andando, sem ficar preso empurrando */
+        en.dir = pickEnemyDir(en, enemyPrefs(en, def, dx, dy, dist, true));
+        en.face = en.dir;
+        /* segura o lado novo por um trecho: sem isso a perseguição
+           reavaliava no quadro seguinte e ele ficava alternando
+           de eixo no canto, andando em escadinha */
+        en.chaseT = 30;
+        en.t = 35 + Math.floor(Math.random() * 45);
+      }
+    }
+    if (dist < 13) hurtPlayer(def.dmg, en.x, en.y);
+  });
+
+  /* projéteis: o do Link é um quadradinho preto, como no vídeo */
+  shots = shots.filter(function (s) {
+    s.x += s.vx; s.y += s.vy; s.life--;
+    if (s.life <= 0 || s.x < 0 || s.x > W || s.y < 0 || s.y > PH) return false;
+    if (boxHitsSolid(player.col, player.row, s.x, s.y, 4, 4)) return false;
+    if (s.friendly) {
+      for (var i = 0; i < enemies.length; i++) {
+        var en = enemies[i];
+        if (Math.abs(en.x + 8 - s.x) < 11 && Math.abs(en.y + 8 - s.y) < 11) {
+          hurtEnemy(en, [Math.sign(s.vx), Math.sign(s.vy)]);
+          return false;
+        }
+      }
+    } else if (Math.abs(player.x + 8 - s.x) < 10 && Math.abs(player.y + 8 - s.y) < 10) {
+      hurtPlayer(1, s.x - s.vx * 8, s.y - s.vy * 8);
+      return false;
+    }
+    return true;
+  });
+
+  drops = drops.filter(function (d) {
+    d.t++;
+    if (d.t > 600) return false;
+    if (Math.abs(player.x - d.x) < 14 && Math.abs(player.y - d.y) < 14) {
+      player.hp = Math.min(player.maxHp, player.hp + 2);
+      sfx("heart");
+      return false;
+    }
+    return true;
+  });
+}
+
+/* ================= Desenho igual ao vídeo (Atari 2600) =================
+   Tela toda bege, sem texto, sem HUD no topo, sem moldura.
+   Blocos enormes de uma cor só, cantos recortados em degrau. */
+var BEGE = "#dabd57";
+var VERDE = "#6e9940";
+var VERMELHO = "#7a2418";   /* montanha do norte */
+var AZUL = "#2a4bd8";
+var AREIA = "#e3cc7a";
+var MADEIRA = "#b07a3a";
+var CINZA = "#8a8a7a";
+function px(x, y, w, h, c) { g.fillStyle = c; g.fillRect(Math.round(x), Math.round(y), w, h); }
+function blockColor(col, row) { return row <= 1 ? VERMELHO : VERDE; }
+function facadeColor(col, row, grid) {
+  /* fachada da entrada no cemitério é cinza, como as lápides */
+  if (col <= 3 && row >= 2 && row <= 3) return CINZA;
+  return blockColor(col, row);
+}
+function baseColor(t, col, row, grid) {
+  if (t === "T") return VERDE;
+  if (t === "R") return blockColor(col, row);
+  if (t === "#") return facadeColor(col, row, grid);
+  if (t === "G") return CINZA;
+  if (t === "W" || t === "w") return AZUL;
+  if (t === "s") return AREIA;
+  if (t === "p") return MADEIRA;
+  return BEGE;
+}
+function isBlock(t) { return t === "T" || t === "R" || t === "#" || t === "G" || t === "E"; }
+
+/* A tela de cada sala é desenhada uma vez só num canvas de cache e
+   depois só copiada (drawImage) a cada frame. Antes eram centenas
+   de fillRect por frame redesenhando os mesmos blocos parados —
+   era isso que pesava e deixava o jogo lento no celular. Só a
+   espada da caverna e a fada, que mudam, vão por cima por frame. */
+var screenCache = {}, screenCacheOrder = [];
+function screenCanvas(col, row) {
+  var key = col + "," + row;
+  if (screenCache[key]) return screenCache[key];
+  var c = renderScreenStatic(col, row);
+  screenCache[key] = c;
+  screenCacheOrder.push(key);
+  if (screenCacheOrder.length > 40) delete screenCache[screenCacheOrder.shift()];
+  return c;
+}
+/* pré-desenha as salas vizinhas depois de entrar numa sala, para a
+   troca de tela nunca travar desenhando a sala nova na hora */
+function warmNeighbors(col, row) {
+  setTimeout(function () {
+    [[1, 0], [-1, 0], [0, 1], [0, -1]].forEach(function (d) {
+      var c = col + d[0], r = row + d[1];
+      if (c >= 0 && c < COLS && r >= 0 && r < ROWS) screenCanvas(c, r);
+    });
+  }, 60);
+}
+function drawScreen(col, row, ox, oy) {
+  ctx.drawImage(screenCanvas(col, row), Math.round(ox), Math.round(oy));
+  if (!hasSword && col === START.col && row === START.row) {
+    var sx = ox + START_CAVE.x * TILE_W, sy = oy + START_CAVE.y * TILE_H;
+    px(sx + 9, sy - 5, 2, 11, "#f0ead8");
+    px(sx + 6, sy + 5, 8, 2, "#f0ead8");
+    px(sx + 9, sy + 7, 2, 4, "#f0ead8");
+  }
+  /* fada da fonte */
+  for (var fi = 0; fi < FAIRY_SCREENS.length; fi++) {
+    if (col === FAIRY_SCREENS[fi].col && row === FAIRY_SCREENS[fi].row) {
+      var fx = ox + 147, fy = oy + 58 + Math.round(Math.sin(frame * .08) * 2);
+      px(fx, fy, 6, 6, "#f8a8d8");
+      px(fx - 4, fy - 2, 4, 3, "#fff"); px(fx + 6, fy - 2, 4, 3, "#fff");
+    }
+  }
+}
+function renderScreenStatic(col, row) {
+  var c = document.createElement("canvas");
+  c.width = W; c.height = PH;
+  g = c.getContext("2d", { alpha: false });
+  var ox = 0, oy = 0;
+  var grid = screenGrid(col, row);
+  px(ox, oy, W, PH, BEGE);
+  var tx, ty, t;
+  for (ty = 0; ty < TH; ty++) for (tx = 0; tx < TW; tx++) {
+    t = grid[ty][tx];
+    var x = ox + tx * TILE_W, y = oy + ty * TILE_H;
+    if (t === ".") continue;
+    if (t === "b" || t === "B") {
+      /* arbustinho verde com furinho bege no meio */
+      px(x + 2, y + 1, 16, 13, VERDE);
+      px(x + 2, y + 1, 3, 3, BEGE); px(x + 15, y + 1, 3, 3, BEGE);
+      px(x + 2, y + 11, 3, 3, BEGE); px(x + 15, y + 11, 3, 3, BEGE);
+      px(x + 8, y + 6, 4, 4, BEGE);
+    } else if (t === "=") {
+      /* escada: bege com degraus marrons */
+      px(x, y + 3, TILE_W, 2, MADEIRA);
+      px(x, y + 8, TILE_W, 2, MADEIRA);
+      px(x, y + 13, TILE_W, 2, MADEIRA);
+    } else if (t === "p") {
+      /* ponte de madeira sobre a água */
+      px(x, y, TILE_W, TILE_H, MADEIRA);
+      px(x + 4, y, 2, TILE_H, "#8a5a28");
+      px(x + 14, y, 2, TILE_H, "#8a5a28");
+    } else if (t === "E") {
+      var bg = (col === 2 && row === 4) ? AZUL : facadeColor(col, row, grid);
+      px(x, y, TILE_W, TILE_H, bg);
+    } else {
+      px(x, y, TILE_W, TILE_H, baseColor(t, col, row, grid));
+    }
+  }
+  /* cantos recortados em degrau onde o bloco faz esquina */
+  function tileAt(cx, cy) {
+    if (cx < 0 || cy < 0 || cx >= TW || cy >= TH) return "T";
+    return grid[cy][cx];
+  }
+  for (ty = 0; ty < TH; ty++) for (tx = 0; tx < TW; tx++) {
+    if (!isBlock(grid[ty][tx])) continue;
+    var bx = ox + tx * TILE_W, by = oy + ty * TILE_H;
+    var corners = [
+      [-1, -1, bx, by], [1, -1, bx + 14, by],
+      [-1, 1, bx, by + 10], [1, 1, bx + 14, by + 10]
+    ];
+    for (var ci = 0; ci < 4; ci++) {
+      var cn = corners[ci];
+      if (!isBlock(tileAt(tx + cn[0], ty)) && !isBlock(tileAt(tx, ty + cn[1]))) {
+        var diag = tileAt(tx + cn[0], ty + cn[1]);
+        px(cn[2], cn[3], 6, 5, baseColor(diag, col, row, grid));
+      }
+    }
+  }
+  /* porta preta das cavernas e dungeons */
+  for (ty = 0; ty < TH; ty++) for (tx = 0; tx < TW; tx++) {
+    if (grid[ty][tx] !== "E") continue;
+    var dx2 = ox + tx * TILE_W, dy2 = oy + ty * TILE_H;
+    var bg2 = (col === 2 && row === 4) ? AZUL : facadeColor(col, row, grid);
+    if (col === START.col && row === START.row && tx === START_CAVE.x && ty === START_CAVE.y) {
+      /* caverna aberta no bloco verde, com a espada dentro */
+      px(dx2 - 6, dy2 - 8, 32, 23, "#000");
+      px(dx2 - 6, dy2 - 8, 6, 5, VERDE);
+      px(dx2 + 20, dy2 - 8, 6, 5, VERDE);
+      /* a espada dentro é desenhada por frame em drawScreen,
+         porque some quando o Link pega */
+    } else {
+      /* porta preta ocupando o tile de entrada inteiro, bem
+         visível na fachada — inclusive nas dungeons de montanha
+         do norte (nível 5 em L1, fachada vermelha escura, e
+         nível 6 em C3) e nas que no original são secretas
+         (lagoa do C5, árvore do N7): aqui nenhuma entrada fica
+         escondida nem precisa de item para revelar, as 8
+         aparecem como porta preta no lugar real. Antes era um
+         buraquinho de 10x12 no pé da fachada e sumia na
+         montanha. */
+      px(dx2 + 2, dy2, 16, 15, "#000");
+      px(dx2 + 2, dy2, 4, 3, bg2);
+      px(dx2 + 14, dy2, 4, 3, bg2);
+      px(dx2 + 2, dy2 + 3, 2, 2, bg2);
+      px(dx2 + 16, dy2 + 3, 2, 2, bg2);
+    }
+  }
+  g = ctx;
+  return c;
+}
+
+/* Sprites de 8 pixels de largura, traçados pixel a pixel do print
+   do vídeo: Link verde-escuro de chapéu pontudo caindo para a
+   esquerda, furinhos bege de olho, pernas juntas com furinho entre
+   elas; inimigo vermelho de topo em T, bracinhos para os lados e
+   dois pezinhos separados, virando e dando passinhos para o lado
+   em que anda. */
+var SPRITE_LINK_SIDE = [
+  "..#####.",
+  "..#####.",
+  ".##.####",
+  "####.#..",
+  "#######.",
+  "##.####.",
+  "#..###..",
+  "#..###..",
+  "..##..#.",
+  "..#####.",
+  "..####..",
+  "..##.##.",
+  "..##.##."
+];
+var SPRITE_LINK_DOWN = [
+  "...##...",
+  "..#####.",
+  ".######.",
+  ".#.##.#.",
+  ".######.",
+  "..####..",
+  "..####..",
+  ".######.",
+  "..####..",
+  "..####..",
+  "...#.#..",
+  "..##.##.",
+  "..##.##."
+];
+var SPRITE_LINK_UP = [
+  "...##...",
+  "..#####.",
+  ".######.",
+  ".######.",
+  ".######.",
+  "..####..",
+  "..####..",
+  ".######.",
+  "..####..",
+  "..####..",
+  "...#.#..",
+  "..##.##.",
+  "..##.##."
+];
+/* Inimigo do vídeo, traçado do print ampliado: vermelho #982222,
+   8 pixels de largura, uma cor só. Topo em T (barra e haste),
+   furinhos verticais (o fundo bege aparece neles), bracinhos para
+   os lados e dois pezinhos separados embaixo. É um sprite único,
+   o mesmo para todo inimigo do campo (por região só muda a cor):
+   andando, ele só gira conforme a direção do passo — normal
+   subindo, de lado indo para a esquerda/direita, de cabeça para
+   baixo descendo. Nada de sprite novo de frente/costas/perfil.
+   Os dois quadros são só o passinho: os pezinhos alternam qual
+   pisa no chão e os bracinhos balançam ao contrário. */
+var SPRITE_ENEMY = [
+  [".######.", ".######.", "...##...", "...##...", "..####..", ".######.",
+   "##.##.#.", "##.##.##", "##.##.##", ".#.##.##", "..####..", ".##..##.", ".##....."],
+  [".######.", ".######.", "...##...", "...##...", "..####..", ".######.",
+   ".#.##.##", "##.##.##", "##.##.##", "##.##.#.", "..####..", ".##..##.", ".....##."]
+];
+/* Cada sprite (direção + passo + cor) é desenhado uma vez só num
+   canvaszinho e depois só copiado. Antes eram ~60 fillRect por
+   bicho por frame, com troca de cor em cada pixel. */
+var spriteCache = {};
+function drawSprite(map, x, y, color, flip, key, rot) {
+  var c = spriteCache[key];
+  if (!c) {
+    var side = (rot === 90 || rot === 270);
+    c = document.createElement("canvas");
+    c.width = side ? 18 : 16;
+    c.height = side ? 16 : 18;
+    var sc = c.getContext("2d");
+    sc.fillStyle = color;
+    /* sprite de 8 px de largura, cada pixel com 2 de largura na
+       tela; girado, o mesmo pixel deita: 1.35 de largura por 2 de
+       altura, sem redesenhar nem deformar o desenho */
+    for (var j = 0; j < map.length; j++) for (var i = 0; i < 8; i++) {
+      if (map[j].charAt(flip ? 7 - i : i) === ".") continue;
+      if (rot === 90)       /* topo apontando para a direita */
+        sc.fillRect(Math.round((map.length - 1 - j) * 1.35), i * 2, 1.35, 2);
+      else if (rot === 270) /* topo apontando para a esquerda */
+        sc.fillRect(Math.round(j * 1.35), (7 - i) * 2, 1.35, 2);
+      else if (rot === 180) /* de cabeça para baixo */
+        sc.fillRect((7 - i) * 2, Math.round((map.length - 1 - j) * 1.35), 2, 1.35);
+      else
+        sc.fillRect(i * 2, Math.round(j * 1.35), 2, 1.35);
+    }
+    spriteCache[key] = c;
+  }
+  var side2 = (rot === 90 || rot === 270);
+  ctx.drawImage(c, Math.round(x) + (side2 ? -1 : 0), Math.round(y) + (side2 ? 1 : 0));
+}
+function drawHero(x, y) {
+  if (player.invuln > 0 && Math.floor(frame / 4) % 2 === 0 && state === "play") return;
+  var bob = player.moving && Math.floor(player.walk * 2) % 2 === 0 ? 1 : 0;
+  if (player.swing > 0) {
+    /* espada preta saindo do Link, como no vídeo */
+    var v = DIRV[player.dir];
+    if (v[0] !== 0) {
+      var sx = v[0] > 0 ? x + 14 : x - 12;
+      px(sx, y + 7 + bob, 14, 3, "#000");
+      px(v[0] > 0 ? sx + 14 : sx - 3, y + 8 + bob, 3, 1, "#000");
+    } else {
+      var sy = v[1] > 0 ? y + 14 : y - 12;
+      px(x + 7, sy + bob, 3, 14, "#000");
+      px(x + 8, (v[1] > 0 ? sy + 14 : sy - 3) + bob, 1, 3, "#000");
+    }
+  }
+  var map = player.dir === "down" ? SPRITE_LINK_DOWN
+          : player.dir === "up" ? SPRITE_LINK_UP : SPRITE_LINK_SIDE;
+  var linkColor = pieces() >= 8 ? "#c89818" : "#246b1f";
+  drawSprite(map, x, y + 1 + bob, linkColor, player.dir === "left",
+             "link-" + player.dir + "-" + linkColor);
+}
+function drawEnemy(en, ox, oy) {
+  if (en.type === "zora" && (en.phase % 240) > 170) return;
+  var color = en.flash > 0 ? "#fff" : ENEMY_TYPES[en.type].color;
+  /* quadro do passo pela distância andada; o sprite único gira
+     para o lado em que ele está andando */
+  var step = Math.floor(en.walk / 6) % 2;
+  var face = en.face || en.dir;
+  /* Mapeamento invertido: a frente do bicho é o topo em T, e é
+     ele que aponta para o lado do passo. Subindo vai normal (0),
+     topo em T para cima; descendo vai de cabeça para baixo
+     (180), topo em T para baixo. Para a direita gira a favor do
+     relógio (90), topo em T para a direita; para a esquerda,
+     contra o relógio (270), topo em T para a esquerda. Antes era
+     o contrário em todos os lados e o bicho andava de costas
+     para o lado do passo, com os pezinhos na frente. */
+  var rot = face === "right" ? 90 : face === "left" ? 270 : face === "down" ? 180 : 0;
+  drawSprite(SPRITE_ENEMY[step], ox + en.x, oy + en.y + (step ? 0 : 1),
+             color, false, "enemy-" + rot + "-" + step + "-" + color, rot);
+}
+var heartCache = {};
+function drawHeart(x, y, fill) {
+  if (!fill) return;
+  var c = heartCache[fill];
+  if (!c) {
+    c = document.createElement("canvas");
+    c.width = 8; c.height = 6;
+    var hc = c.getContext("2d");
+    hc.fillStyle = "#982222";
+    var shape = ["01100110", "11111111", "11111111", "01111110", "00111100", "00011000"];
+    for (var j = 0; j < shape.length; j++) for (var i = 0; i < 8; i++) {
+      if (shape[j].charAt(i) !== "1") continue;
+      if (fill === 2 || (fill === 1 && i < 4)) hc.fillRect(i, j, 1, 1);
+    }
+    heartCache[fill] = c;
+  }
+  ctx.drawImage(c, Math.round(x), Math.round(y));
+}
+/* HUD do vídeo: coraçõezinhos vermelhos pequenos no rodapé,
+   centro-esquerda, e o ícone de espada vermelho pequeno à direita
+   deles, sobre o bege. Nada no topo, nada de texto, nada de
+   contador, nada de moldura. Começa com 3 corações e ganha 1 por
+   pedaço da Triforce (até 11); a fileira cresce para a esquerda
+   para a espada ficar sempre no mesmo lugar. À direita da espada,
+   sem cobrir coração nem ícone, o mini-mapa de Hyrule (16x8):
+   tela visitada acende verde, não visitada fica bege apagado e a
+   tela atual pisca preto/vermelho — o mapa vai preenchendo
+   conforme explora. */
+function drawFooter() {
+  px(VIEW_OX, VIEW_OY + PH, W, H - PH, BEGE);
+  var hearts = player.maxHp / 2;
+  var gap = hearts > 11 ? 10 : 12;
+  var startX = Math.min(112, 190 - (hearts * gap - 4));
+  for (var i = 0; i < hearts; i++) {
+    var fill = player.hp >= (i + 1) * 2 ? 2 : (player.hp === i * 2 + 1 ? 1 : 0);
+    drawHeart(VIEW_OX + startX + i * gap, VIEW_OY + PH + 11, fill);
+  }
+  px(VIEW_OX + 202, VIEW_OY + PH + 8, 2, 7, "#982222");
+  px(VIEW_OX + 199, VIEW_OY + PH + 14, 8, 2, "#982222");
+  px(VIEW_OX + 202, VIEW_OY + PH + 16, 2, 2, "#982222");
+  /* mini-mapa 16x8: célula 4x2 com 1px de respiro = 79x23,
+     encostado na direita do rodapé */
+  var mmX = VIEW_OX + W - 8 - 79, mmY = VIEW_OY + PH + 2;
+  var curCol = state === "scroll" && scrollAnim ? scrollAnim.toCol : player.col;
+  var curRow = state === "scroll" && scrollAnim ? scrollAnim.toRow : player.row;
+  for (var r = 0; r < ROWS; r++) for (var c = 0; c < COLS; c++) {
+    var cor = "#c2a24a";                       /* não visitada: apagada */
+    if (visited[c + "," + r]) cor = VERDE;     /* visitada: acende */
+    if (c === curCol && r === curRow)
+      cor = Math.floor(frame / 20) % 2 === 0 ? "#000" : "#982222";
+    px(mmX + c * 5, mmY + r * 3, 4, 2, cor);
+  }
+}
+function drawTriangle(x, y, s, c) {
+  ctx.fillStyle = c;
+  ctx.beginPath();
+  ctx.moveTo(x + s / 2, y); ctx.lineTo(x + s, y + s); ctx.lineTo(x, y + s);
+  ctx.closePath(); ctx.fill();
+}
+
+
+/* Texto rolando estilo Star Wars: abertura e final */
+var INTRO_TEXT = [
+  "Há muito tempo, num reino",
+  "muito, muito distante...",
+  "",
+  "HYRULE",
+  "",
+  "O mal tomou conta da terra.",
+  "A Triforce foi quebrada em",
+  "oito pedaços e escondida",
+  "nas oito dungeons do reino.",
+  "",
+  "Um garoto de verde acorda",
+  "sem espada, sem mapa e",
+  "com apenas três corações.",
+  "",
+  "Pegue a espada na caverna.",
+  "Explore as 128 telas.",
+  "Ache os cinco corações",
+  "escondidos e monte a",
+  "Triforce outra vez...",
+  "",
+  "É perigoso ir sozinho."
+];
+var END_TEXT = [
+  "E assim termina a lenda.",
+  "",
+  "Os oito pedaços se uniram",
+  "e a Triforce brilhou de novo",
+  "sobre Hyrule.",
+  "",
+  "Os monstros fugiram para",
+  "as sombras, as estradas",
+  "voltaram a ser seguras e",
+  "o garoto de verde virou",
+  "lenda outra vez.",
+  "",
+  "Obrigado por jogar.",
+  "",
+  "FIM"
+];
+function drawCrawl(lines, startFrame) {
+  px(0, 0, canvas.width, canvas.height, "#000");
+  /* estrelas */
+  var rnd = seeded(42);
+  for (var i = 0; i < 90; i++)
+    px(rnd() * canvas.width, rnd() * canvas.height, 1, 1, "#888");
+  var t = (frame - startFrame) / 60;
+  var cx = canvas.width / 2;
+  ctx.textAlign = "center";
+  for (var j = 0; j < lines.length; j++) {
+    var y = canvas.height + 30 + j * 26 - t * 34;
+    if (y < -30 || y > canvas.height + 40) continue;
+    var scale = Math.max(.35, Math.min(1, y / canvas.height));
+    ctx.font = "bold " + Math.round(15 * scale) + "px monospace";
+    ctx.fillStyle = "#e8c832";
+    ctx.fillText(lines[j], cx, y);
+  }
+  ctx.font = "8px monospace";
+  ctx.fillStyle = "#666";
+  ctx.fillText("APERTE UMA TECLA PARA PULAR", cx, canvas.height - 8);
+  return t * 34 > canvas.height + 60 + lines.length * 26;
+}
+function drawWin() {
+  px(0, 0, canvas.width, canvas.height, "#000");
+  var cx = canvas.width / 2, cy = canvas.height / 2;
+  /* Triforce montada: três triângulos dourados */
+  drawTriangle(cx - 22, cy - 58, 44, "#c89818");
+  drawTriangle(cx - 44, cy - 16, 44, "#c89818");
+  drawTriangle(cx, cy - 16, 44, "#c89818");
+  ctx.fillStyle = "#fff";
+  ctx.textAlign = "center";
+  ctx.font = "bold 13px monospace";
+  ctx.fillText("VOCÊ SALVOU HYRULE!", cx, cy + 48);
+  ctx.font = "9px monospace";
+  ctx.fillText("A TRIFORCE ESTÁ COMPLETA", cx, cy + 64);
+  var hearts = player.maxHp / 2;
+  ctx.fillText("CORAÇÕES: " + hearts + " DE 16", cx, cy + 78);
+  if (frame - winAt > 90 && Math.floor(frame / 30) % 2 === 0)
+    ctx.fillText("APERTE UMA TECLA PARA JOGAR DE NOVO", cx, cy + 96);
+}
+function draw() {
+  if (state === "intro") {
+    if (drawCrawl(INTRO_TEXT, introAt)) state = "play";
+    return;
+  }
+  if (state === "win") {
+    if (frame - winAt < 60 * 22) { drawCrawl(END_TEXT, winAt); return; }
+    drawWin(); return;
+  }
+  /* sem clip nem pintura da tela toda: a sala em cache cobre a área
+     de jogo, o rodapé cobre a faixa dele e as margens bege abaixo
+     tapam o que vazar na troca de tela em janela alta ou larga */
+  if (state === "scroll" && scrollAnim) {
+    var t = scrollAnim.t, dx = 0, dy = 0;
+    if (scrollAnim.dir === "left") dx = t * W;
+    if (scrollAnim.dir === "right") dx = -t * W;
+    if (scrollAnim.dir === "up") dy = t * PH;
+    if (scrollAnim.dir === "down") dy = -t * PH;
+    drawScreen(scrollAnim.fromCol, scrollAnim.fromRow, VIEW_OX + dx, VIEW_OY + dy);
+    var nx = dx + (scrollAnim.dir === "left" ? -W : scrollAnim.dir === "right" ? W : 0);
+    var ny = dy + (scrollAnim.dir === "up" ? -PH : scrollAnim.dir === "down" ? PH : 0);
+    drawScreen(scrollAnim.toCol, scrollAnim.toRow, VIEW_OX + nx, VIEW_OY + ny);
+    drawHero(VIEW_OX + scrollAnim.sx + dx, VIEW_OY + scrollAnim.sy + dy);
+  } else {
+    drawScreen(player.col, player.row, VIEW_OX, VIEW_OY);
+    HEARTS.forEach(function (hh, i) {
+      if (!heartsFound[i] && player.col === hh.col && player.row === hh.row &&
+          Math.floor(frame / 10) % 4 !== 3)
+        drawHeart(VIEW_OX + hh.dx * TILE_W + 6, VIEW_OY + hh.dy * TILE_H + 4, 2);
+    });
+    drops.forEach(function (d) {
+      if (d.t > 480 && Math.floor(frame / 6) % 2 === 0) return;
+      drawHeart(VIEW_OX + d.x, VIEW_OY + d.y, 2);
+    });
+    enemies.forEach(function (en) { drawEnemy(en, VIEW_OX, VIEW_OY); });
+    shots.forEach(function (s) { px(VIEW_OX + s.x, VIEW_OY + s.y, 4, 4, s.friendly ? "#000" : "#982222"); });
+    drawHero(VIEW_OX + player.x, VIEW_OY + player.y);
+    if (pieceFlash && frame < pieceFlash.until && Math.floor(frame / 8) % 2 === 0)
+      drawTriangle(VIEW_OX + pieceFlash.x, VIEW_OY + pieceFlash.y, 22, "#c89818");
+  }
+  if (VIEW_OY > 0) {
+    px(0, 0, canvas.width, VIEW_OY, BEGE);
+    px(0, VIEW_OY + PH, canvas.width, canvas.height - VIEW_OY - PH, BEGE);
+  }
+  if (VIEW_OX > 0) {
+    px(0, 0, VIEW_OX, canvas.height, BEGE);
+    px(VIEW_OX + W, 0, canvas.width - VIEW_OX - W, canvas.height, BEGE);
+  }
+  drawFooter();
+}
+
+/* Passo fixo de 60Hz pelo relógio, não pelo frame rate da tela:
+   se o celular entregar 30fps, o jogo roda 2 passos por frame e
+   anda na mesma velocidade real em vez de virar câmera lenta; se
+   a tela for 90/120Hz, não acelera. Frame sem passo novo nem
+   redesenha. */
+var lastTime = 0, timeAcc = 0;
+function loop(now) {
+  requestAnimationFrame(loop);
+  if (!lastTime) { lastTime = now; draw(); return; }
+  var dt = now - lastTime;
+  lastTime = now;
+  if (dt > 250) dt = 250;
+  timeAcc += dt;
+  var steps = 0;
+  while (timeAcc >= 1000 / 60 && steps < 5) {
+    update();
+    timeAcc -= 1000 / 60;
+    steps++;
+  }
+  if (steps === 5) timeAcc = 0;
+  if (steps) draw();
+}
+resetGame();
+state = "intro"; introAt = frame;
+warmNeighbors(player.col, player.row);
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
